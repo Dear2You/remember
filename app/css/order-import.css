@@ -1,0 +1,81 @@
+.order-import-panel .sheet-head { border-bottom: 1px solid var(--hairline); margin-bottom: 0; }
+.sheet-body.order-import { padding: 11px 15px 0; scroll-padding-bottom: 74px; color: var(--text); }
+.order-import button:focus-visible, .order-import input:focus-visible, .order-import select:focus-visible, .order-import textarea:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+.order-import .oi-source-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.order-import .oi-source-card {
+  position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: center;
+  gap: 9px; min-width: 0; padding: 13px 10px; text-align: start;
+  color: var(--text); background: var(--input-bg); border: 1px solid var(--hairline); border-radius: 8px;
+}
+.oi-source-card::before {
+  content: ''; position: absolute; inset: 0; pointer-events: none; z-index: -1; opacity: .13;
+  background: var(--scene-image,url('../images/summer-scroll.webp')) var(--scene-cover-position,center 48%) / cover;
+}
+.oi-source-card:last-child::before { background-position: center 84%; }
+.oi-source-card .art-icon { flex: none; width: 29px; height: 29px; }
+.oi-source-card b,.oi-source-card small { display: block; }
+.oi-source-card b,.oi-review-head b { font: 600 15px/1.5 var(--book-serif); }
+.oi-source-card small { color: var(--text-2); font-size: 11px; line-height: 1.45; }
+.oi-privacy,.oi-status { color: var(--text-2); font-size: 12px; line-height: 1.6; margin: 7px 0 10px; }
+.oi-status { color: var(--accent); white-space: pre-line; overflow-wrap: anywhere; }
+.oi-status:empty { display: none; }
+.oi-source-label,.oi-review-head,.oi-list-label,.oi-missing { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.oi-source-label label,.oi-list-label>span { color: var(--text-2); font: 550 13px/1.5 var(--book-serif); }
+.oi-source-label select { max-width: 66%; min-width: 0; }
+.oi-source-label>small { flex: 1; min-width: 0; text-align: end; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.oi-source-label:has(select)>label { white-space: nowrap; }
+.oi-source-label .oi-remove { color: var(--accent); min-height: 34px; font-size: 12px; white-space: nowrap; }
+.oi-source-label { min-height: 29px; margin-bottom: 4px; }
+.order-import textarea { resize: vertical; display: block; width: 100%; min-height: 96px; max-height: 40vh; padding: 9px 10px; font: 14px/1.65 var(--ui-font); color: var(--text); }
+.oi-reveal { width: 100%; min-height: 52px; border: 1px dashed var(--hairline); border-radius: 6px; background: var(--input-bg); color: var(--accent); font-size: 13px; }
+.order-import [hidden] { display: none !important; }
+.order-import :is(textarea,input:not([type="checkbox"]),select) { background-color: var(--input-bg); border: 1px solid var(--hairline); border-radius: 6px; box-sizing: border-box; }
+.order-import .oi-footer {
+  position: sticky; z-index: 2; bottom: 0; display: flex; align-items: center; gap: 12px; padding: 8px 0 max(10px,env(safe-area-inset-bottom));
+  margin-top: 9px; border-top: 1px solid var(--hairline); background: var(--bg);
+}
+.oi-footer .btn { flex: 1 0 auto; margin: 0; min-height: 41px; }
+.oi-footer .btn:disabled, .oi-select:disabled { opacity: .45; }
+.oi-review-head { border-bottom: 1px solid var(--hairline); min-height: 39px; margin: -4px 0 8px; }
+.oi-review-head>div { display: flex; gap: 7px; align-items: center; }
+.oi-review-head .art-icon { width: 23px; height: 23px; }
+.oi-review-head .text-action,.oi-select,.oi-more { font: 550 12px/1.5 var(--ui-font); min-height: 36px; color: var(--accent); }
+.oi-defaults,.oi-editor-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; }
+.oi-defaults label,.oi-editor label,.oi-missing label { display: grid; gap: 4px; min-width: 0; color: var(--text-2); font-size: 12px; }
+.order-import select,.order-import input:not([type="checkbox"]):not([type="file"]) {
+  width: 100%; min-width: 0; min-height: 37px; padding: 5px 7px; margin: 0; color: var(--text); font: 14px/1.4 var(--ui-font);
+}
+.oi-missing { margin: 9px 0; align-items: end; }
+.oi-missing label { flex: 1; }
+.oi-missing button { flex: 1; min-height: 36px; }
+.oi-list-label { margin-top: 7px; border-bottom: 1px solid var(--hairline); }
+.oi-row { display: grid; grid-template-columns: 34px minmax(0,1fr); align-items: stretch; }
+.oi-row+.oi-row { border-top: 1px solid var(--hairline); }
+.oi-check { display: flex; align-items: center; justify-content: flex-start; cursor: pointer; min-height: 44px; }
+.oi-check input { flex: none; width: 17px; height: 17px; margin: 0 0 0 3px; accent-color: var(--accent); }
+.oi-check:has(input:disabled) { cursor: default; }
+.oi-detail { display: grid; grid-template-columns: minmax(0,1fr) fit-content(36%) 7px; gap: 7px; align-items: center; padding: 7px 0; min-height: 53px; text-align: start; color: var(--text); }
+.oi-item-text { min-width: 0; }
+.oi-item-text b,.oi-item-text small { display: block; overflow-wrap: anywhere; }
+.oi-item-text b { font: 550 14px/1.4 var(--ui-font); }
+.oi-item-text small { color: var(--text-2); font: 12px/1.45 var(--ui-font); }
+.oi-item-text small.oi-reason { color: var(--accent); }
+.oi-item-amount { font: 550 16px/1.3 Georgia,var(--ui-font); font-variant-numeric: tabular-nums; text-align: end; overflow-wrap: anywhere; }
+.oi-duplicate .oi-item-amount { color: var(--text-2); }
+.oi-detail>i { font: 17px/1 var(--ui-font); color: var(--text-2); }
+.oi-more { width: 100%; border-top: 1px solid var(--hairline); }
+.oi-totals { flex: 1 1 auto; color: var(--text); font: 550 13px/1.5 var(--ui-font); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.oi-totals + button { flex: 0 0 auto; min-width: 105px; }
+.oi-skipped { margin-top: 7px; padding: 0 9px; background: var(--input-bg); border: 1px solid var(--hairline); border-radius: 6px; font-size: 12px; }
+.oi-skipped summary { padding: 9px 0; min-height: 36px; cursor: pointer; }
+.oi-skipped dl { margin: 0 0 7px; }
+.oi-skipped dt,.oi-skipped dd { overflow-wrap: anywhere; }
+.oi-skipped dt { padding-top: 6px; color: var(--text); }
+.oi-skipped dd { margin: 0; color: var(--text-2); }
+.oi-editor { display: grid; gap: 10px; }
+.oi-editor .oi-footer { margin-top: 0; }
+@media (min-width:480px) {
+  .order-import .oi-source-card { padding: 16px; }
+}

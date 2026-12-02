@@ -3,6 +3,7 @@
 Views.assets = (() => {
   let showDebts = false;
   let accountsOpen = false;
+  const selectableAccounts = () => Store.accounts().filter(a => !a.archived || Store.accountBalance(a.id) !== 0 || Store.data.balanceAdjustments.some(r=>r.accountId===a.id));
 
   function mount(root) {
     const hide = Store.settings.hideAmount;
@@ -14,7 +15,7 @@ Views.assets = (() => {
     const book = Store.book(bookId);
     const books = Store.books();
     const stat = Store.monthStats(bookId, ym);
-    const accs = Store.accounts().filter(a => !a.archived || Store.accountBalance(a.id) !== 0);
+    const accs = selectableAccounts();
     const assets = accs.filter(a => a.type !== 'liability');
     const debts = accs.filter(a => a.type === 'liability');
     const totalA = Store.totalAssets(), totalL = Store.totalLiabilities();
@@ -63,7 +64,7 @@ Views.assets = (() => {
       <div class="page-head chapter-head">${UI.pageTitle('资产','wallet')}<button class="head-btn j-eye" aria-label="${hide?'显示金额':'隐藏金额'}">${UI.icon(hide?'off':'eye')}</button></div>
       <section class="asset-folio" aria-label="账户总览"><div class="asset-overview">
         <header><div><h2>净资产</h2><small>全部账户</small></div><button class="text-action j-mgr">管理账户 ›</button></header>
-        <strong class="asset-total num">${amt(totalA-totalL)}</strong>
+        <div class="asset-balance-line"><strong class="asset-total num">${amt(totalA-totalL)}</strong>${accs.length?`<button class="asset-adjust j-adjust">${UI.icon('memo')}调整余额</button>`:''}</div>
         <footer class="asset-composition"><div><small>总资产</small><b>${amt(totalA)}</b></div>
           ${debts.length?`<button class="j-toggle-debt" aria-expanded="${showDebts}" aria-controls="asset-debt-list"><small>总负债 <i>${showDebts?'收起':'明细'} ›</i></small><b>${amt(totalL)}</b></button>`:`<div><small>总负债</small><b>${amt(totalL)}</b></div>`}</footer>
         </div>
@@ -81,6 +82,8 @@ Views.assets = (() => {
     root.querySelector('.j-money').onclick=()=>Views.money.open('assets');
     root.querySelector('.account-drawer').ontoggle = e => { if(e.target.isConnected) accountsOpen = e.target.open; };
     root.querySelectorAll('[data-account]').forEach(b=>b.onclick=()=>reconcile(b.dataset.account));
+    const adjust = root.querySelector('.j-adjust');
+    if (adjust) adjust.onclick = () => adjustBalance(accs[0].id);
     root.querySelector('.j-eye').onclick=()=>{
       try{Store.mutate(d=>{d.settings.hideAmount=!hide;});}catch(err){UI.toast(err.message,'err');}
     };
@@ -98,6 +101,92 @@ Views.assets = (() => {
     root.querySelectorAll('.j-budget').forEach(b => b.onclick = () => Views.settings.openBudgetSheet(bookId));
   }
 
+  function adjustBalance(id, date = U.todayStr(), input = '', editId = '', showHistory = false, initialNote = '') {
+    const account = Store.account(id);
+    if (!account) return;
+    const debt = account.type === 'liability', label = debt ? '欠款' : '余额';
+    const amount = minor => '¥' + UI.amount(minor,true);
+    const review = Store.balanceReview(id,date,editId);
+    const history = Store.data.balanceAdjustments.filter(r=>r.accountId === id)
+      .sort((a,b)=>b.date.localeCompare(a.date) || b.createdAt-a.createdAt);
+    const edit = history.find(r=>r.id === editId);
+    const baseline = edit ? edit.beforeMinor : review.balance;
+    const recorded = edit ? baseline + edit.deltaMinor : baseline;
+    UI.sheet({title:edit ? '修改调整记录' : '调整账户金额',content(body,close) {
+      body.classList.add('balance-sheet');
+      body.innerHTML = `<div class="balance-fields">
+        <label>账户<select class="j-adjust-account" ${edit?'disabled':''}>${selectableAccounts().map(a=>`<option value="${U.escapeHtml(a.id)}" ${a.id===id?'selected':''}>${U.escapeHtml(a.name)}${a.archived?' · 已停用':''}</option>`).join('')}</select></label>
+        <label>生效日期<input class="j-adjust-date" type="date" value="${date}" max="${U.todayStr()}" ${edit?'disabled':''}></label></div>
+        <section class="balance-note"><div class="balance-note-head">${UI.accountIcon(account)}<span>${edit?'原记录调整前':'当日账面'}${label}</span><b class="num">${amount(baseline)}</b></div>
+          <label class="balance-input-label" for="adjustReal">实际${label}（元）</label>
+          <div class="balance-input-line"><span>¥</span><input id="adjustReal" class="j-actual" type="${Store.settings.hideAmount?'password':'text'}" inputmode="decimal" autocomplete="off" maxlength="24" placeholder="0.00">${debt?'':'<button type="button" class="j-sign" aria-label="切换金额正负号">±</button>'}</div>
+          <p class="balance-preview" role="status"></p></section>
+        <label class="balance-memo">备注 <small>选填</small><input class="j-note" maxlength="100" placeholder="例如，和月底对账单核对"></label>
+        <p class="balance-help">${edit?'保留这条记录的原始基准，差额变化会计入当天及之后的余额。':'差额只调整这天起的账户'+label+'，之后的流水照常累计。收支和预算照原账单统计。'}</p>
+        <div class="balance-actions">${edit?'<button class="btn btn-ghost j-cancel">取消修改</button>':''}<button class="btn btn-primary j-save">${edit?'保存修改':'保存调整'}</button></div>
+        ${history.length?`<details class="balance-history" ${showHistory?'open':''}><summary>调整记录 <span>${history.length} 条</span></summary><div class="balance-log"></div><button class="text-action j-next" hidden>更多记录</button></details>`:''}`;
+      const field = s => body.querySelector(s);
+      const actual = field('.j-actual'), note = field('.j-note'), preview = field('.balance-preview'), save = field('.j-save');
+      actual.value = edit ? Store.fmtMinor(recorded) : input;
+      note.value = edit?.note || initialNote;
+      function compare() {
+        const raw = actual.value.trim(), minor = Store.parseBalance(raw);
+        const error = minor === null ? '请输入有效金额，最多两位小数' : debt && minor < 0 ? '欠款不能小于零' : '';
+        const diff = minor - recorded;
+        preview.textContent = !raw ? '填写后可预览差额' : error || (edit ? `修改后当日${label} ${amount(review.balance+diff)}` : diff === 0 ? '与当前账面一致' : `${label}将${diff > 0 ? '增加' : '减少'} ${amount(Math.abs(diff))}`);
+        preview.classList.toggle('invalid',Boolean(raw && error));
+        save.disabled = !raw || Boolean(error) || (diff === 0 && (!edit || note.value.trim() === edit.note));
+      }
+      actual.oninput = note.oninput = compare;
+      const sign = field('.j-sign');
+      if (sign) sign.onclick = () => { actual.value = actual.value.startsWith('-') ? actual.value.slice(1) : '-' + actual.value; actual.focus(); compare(); };
+      field('.j-adjust-account').onchange = e => adjustBalance(e.target.value,date);
+      field('.j-adjust-date').onchange = e => {
+        if (e.target.validity.valid && e.target.value) {
+          adjustBalance(id,e.target.value,actual.value,'',false,note.value);
+        } else { e.target.value = date; UI.toast('请选择今天或更早的日期'); }
+      };
+      if (edit) field('.j-cancel').onclick = () => adjustBalance(id,date,'','',true);
+      save.onclick = () => {
+        try {
+          Store.saveBalanceAdjustment(review,Store.parseBalance(actual.value),note.value);
+          close(); UI.toast(edit?'已修改调整记录':`${account.name}的${label}已调整`);
+        } catch (e) { preview.textContent=e.message; preview.classList.add('invalid'); }
+      };
+      compare();
+      if (!history.length) return;
+      const log = field('.balance-log'), next = field('.j-next');
+      let shown = 0;
+      function more() {
+        const rows = history.slice(shown,shown+12);
+        log.insertAdjacentHTML('beforeend',rows.map(r=>`<article data-row="${U.escapeHtml(r.id)}">
+          <div><time>${U.escapeHtml(r.date)}</time><b>${r.voided?'已撤销 · ':''}${label}${r.deltaMinor>0?'增加':'减少'} ${amount(Math.abs(r.deltaMinor))}</b></div>
+          <p>${amount(r.beforeMinor)} → ${amount(r.beforeMinor+r.deltaMinor)}${r.note?' · '+U.escapeHtml(r.note):''}</p>
+          <footer>${r.voided?'<button class="text-action" data-op="delete">删除记录</button>':'<button class="text-action" data-op="edit">修改</button>'}<button class="text-action" data-op="toggle">${r.voided?'重新应用':'撤销调整'}</button></footer></article>`).join(''));
+        shown += rows.length; next.hidden = shown >= history.length;
+      }
+      next.onclick = more;
+      more();
+      log.onclick = async e => {
+        const button = e.target.closest('[data-op]');
+        if (!button) return;
+        const row = history.find(r=>r.id===button.closest('[data-row]').dataset.row);
+        const op = button.dataset.op;
+        try {
+          if (op === 'edit') { adjustBalance(id,row.date,'',row.id); return; }
+          const snap = Store.balanceReview(id,row.date,row.id);
+          const action = op === 'delete' ? '删除记录' : row.voided ? '重新应用' : '撤销调整';
+          const change = row.voided ? row.deltaMinor : -row.deltaMinor;
+          const msg = op === 'delete' ? '这条已撤销的记录将永久删除。' : `${account.name}在 ${row.date} 的${label}将从 ${amount(snap.balance)} 变为 ${amount(snap.balance+change)}。`;
+          if (!await UI.confirm({title:action+'？',msg,okText:action,danger:op==='delete'})) return;
+          if (op === 'delete') Store.deleteBalanceAdjustment(snap);
+          else Store.toggleBalanceAdjustment(snap);
+          UI.toast(action+'成功'); adjustBalance(id,date,'','',true);
+        } catch (err) { UI.toast(err.message,'err'); }
+      };
+    }});
+  }
+
   function reconcile(id) {
     const account=Store.account(id);
     if (!account) return;
@@ -108,7 +197,7 @@ Views.assets = (() => {
       body.innerHTML=`<section class="entry-review"><div>账面${label}</div><strong class="reconcile-balance"></strong><small>期初${label} ¥${UI.amount(account.opening || 0,true)}</small></section>
         <div class="reconcile-date"><label>核对截至日期<input class="j-cutoff" type="date" aria-label="核对截至日期"></label><button type="button" class="chip j-all">全部日期</button></div>
         <label class="field">账单显示的实际${label}（元）<input class="j-real" type="${Store.settings.hideAmount?'password':'text'}" inputmode="decimal" placeholder="输入后比较差额"></label><p class="j-difference" role="status"></p>
-        <button class="text-action j-accounts">查看账户及期初设置 ›</button>
+        <div class="reconcile-actions"><button class="asset-adjust j-correct">${UI.icon('memo')}调整${label}</button><button class="text-action j-accounts">账户及期初设置 ›</button></div>
         <h3 class="section-title reconcile-count"></h3><div class="reconcile-rows"></div><button type="button" class="text-action j-more">再看 30 笔</button>`;
       const cutoff=body.querySelector('.j-cutoff'), actual=body.querySelector('.j-real');
       const list=body.querySelector('.reconcile-rows'), more=body.querySelector('.j-more');
@@ -142,6 +231,10 @@ Views.assets = (() => {
       cutoff.onchange=refresh;
       body.querySelector('.j-all').onclick=()=>{cutoff.value='';refresh();};
       actual.oninput=compare;
+      body.querySelector('.j-correct').onclick=()=>{
+        if (cutoff.value > U.todayStr()) { UI.toast('请选择今天或更早的日期'); return; }
+        adjustBalance(id,cutoff.value || U.todayStr(),actual.value);
+      };
       more.onclick=appendRows;
       body.querySelector('.j-accounts').onclick=()=>Views.settings.openAccountsSheet();
       list.onclick=e=>{

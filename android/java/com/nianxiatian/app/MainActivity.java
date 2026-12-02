@@ -94,7 +94,14 @@ public class MainActivity extends Activity {
                 filePicker = result;
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 pick.addCategory(Intent.CATEGORY_OPENABLE);
-                pick.setType("*/*"); // 文件管理器可能将 JSON 标为纯文本
+                // Keep text and JSON imports open to incorrectly labelled documents.
+                String[] accepts = params.getAcceptTypes();
+                boolean imagesOnly = accepts != null && accepts.length > 0;
+                if (accepts != null) for (String accept : accepts) {
+                    if (accept == null || !accept.startsWith("image/")) imagesOnly = false;
+                }
+                pick.setType(imagesOnly ? "image/*" : "*/*");
+                pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
                 try { startActivityForResult(pick, PICK_BACKUP); }
                 catch (android.content.ActivityNotFoundException e) {
                     filePicker = null;
@@ -193,7 +200,16 @@ public class MainActivity extends Activity {
         Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
         if (uri != null && !"content".equals(uri.getScheme())) uri = null;
         if (request == PICK_BACKUP && filePicker != null) {
-            filePicker.onReceiveValue(uri == null ? null : new Uri[]{uri});
+            java.util.LinkedHashSet<Uri> selected = new java.util.LinkedHashSet<>();
+            if (result == RESULT_OK && data != null && data.getClipData() != null) {
+                android.content.ClipData items = data.getClipData();
+                for (int i = 0; i < items.getItemCount(); i++) {
+                    Uri item = items.getItemAt(i).getUri();
+                    if (item != null && "content".equals(item.getScheme())) selected.add(item);
+                }
+            }
+            if (uri != null) selected.add(uri);
+            filePicker.onReceiveValue(selected.isEmpty() ? null : selected.toArray(new Uri[0]));
             filePicker = null;
         } else if (request == SAVE_DOCUMENT) {
             final String content = pendingExport;

@@ -8,7 +8,7 @@
 
 ## 已发布基线与入口
 
-本说明更新于2026-11-23，当前应用为 **v3.8 / 30800**，发布代码以 `v3.8` 标签为准。首页以一幅主题插画贯穿日期、收支和各栏，主要页面共用主题标题和页签样式，图表及功能框以 v2.39 为基础。接手时核对 `latest.json`、`app/index.html`、Git 标签和 GitHub Releases，取得当时的版本。
+本说明更新于 2026-12-02，当前应用为 **v3.9 / 30900**，对应 `v3.9` 标签。接手时核对 `latest.json`、`app/index.html`、Git 标签和 GitHub Releases，取得当时的版本。
 
 - 公开仓库：[Dear2You/remember](https://github.com/Dear2You/remember)。应用内更新依赖公开读取清单和安装包。
 - 包名：`com.nianxiatian.app`。Android最低API24、目标API35，原生Java外壳加载随包附带的HTML/CSS/JavaScript。
@@ -31,6 +31,12 @@
 | 背景压缩与原图维护 | `design/backgrounds/` 存原始PNG，`app/images/` 存运行用WebP，`tools/compress-backgrounds.js` 从原图导出并记录哈希。原图与编码器不进入APK；不要再次压缩已有WebP，详见[原稿维护说明](../design/backgrounds/README.md) |
 | 更新下载、提醒及云备份 | Android目录中的相应Java类，以及前端 `app/js/` 中对应模块；入口和限制看功能手册 |
 | 验证依据 | `tests/`、`docs/qa-*.md`；临时截图和测试产物在忽略的 `build/` 下，不应作为换机后唯一依据 |
+
+## 离线订单识别与对账
+
+订单文字与 CSV 解析在 `app/js/order-import.js`，入口在 `app/js/views/order-import.js`。截图由 `app/js/order-image.js` 分段交给后台线程识别。固定版引擎和简体中文模型随 APK 附带，仅选图时载入，无需联网或 API Key。运行 `python tools/vendor-order-ocr.py` 可校验来源并重新生成 `app/js/vendor/order-ocr-pack.js`。版本和哈希在脚本中，第三方许可在同目录的 `ocr-NOTICES.txt`。成品要用本地文件入口跑 `tests/browser/order-image.cjs`，避免浏览器开发服务器掩盖 WebView 的文件访问限制。
+
+Android 多选由 `MainActivity.onShowFileChooser` 转交系统文件选择器，并读取返回的多份文档。批量提交复用单笔账的流水与预算规则。余额差额则由 `Store.saveBalanceAdjustment` 存在 `balanceAdjustments`，计入对应日期起的账户余额。变动时同时检查截止日的账面、还款和完整备份，参见[本版检查](qa-3.9.md)。
 
 ## 每年更新法定节假日与调休
 

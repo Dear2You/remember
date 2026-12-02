@@ -103,6 +103,16 @@ Views.expense = (() => {
       content(body, close) {
         body.classList.add('entry-sheet');body.closest('.sheet-panel').classList.add('ledger-entry-panel');
         body.closest('.sheet-panel').querySelector('.sheet-title').insertAdjacentHTML('afterbegin',UI.art('edit'));
+        if (!editItem && !draft) {
+          const button=document.createElement('button');
+          button.type='button'; button.className='entry-bulk-link';
+          button.innerHTML=UI.art('book')+'导入订单';
+          body.closest('.sheet-panel').querySelector('.sheet-close').before(button);
+          button.onclick=async () => {
+            if (hasChanges() && !await UI.confirm({title:'转到批量导入？',msg:'当前填写的单笔账单尚未保存。',okText:'转到导入',cancelText:'继续填写'})) return;
+            close(); Views.orderImport.open();
+          };
+        }
         let paymentExpanded = !!state.paymentChannel;
         function render() {
           const isTransfer = state.type === 'transfer';
@@ -119,7 +129,7 @@ Views.expense = (() => {
           const accs = accountChoices(state.type === 'in' ? assetAccs : accsAll, 'accountId');
           if (!isTransfer && !accs.some(a => a.id === state.accountId)) state.accountId = repeating ? '' : (accs[0] || {}).id || '';
           const isRepayMode = isTransfer && Store.account(state.toId) && Store.account(state.toId).type === 'liability';
-          const debt = isRepayMode ? Math.max(0, Store.accountBalance(state.toId, editItem?.id)) : 0;
+          const {debt,available} = isRepayMode ? Store.repaymentRoom(state.toId,state.date,editItem?.id) : {debt:0,available:0};
           const selectedBook = Store.book(state.bookId);
           const bookOptions = books.map(b =>
             `<option value="${U.escapeHtml(b.id)}"${b.id === state.bookId ? ' selected' : ''}>${U.escapeHtml(b.name)}</option>`
@@ -172,7 +182,8 @@ Views.expense = (() => {
                 '</div></div>' + feeFields(state) +
                 (isRepayMode
                   ? '<div class="repay-tip">'+UI.art('card')+'本笔计入前的账面欠款 ¥'+UI.amount(debt)+
-                    (debt&&!Store.settings.hideAmount?' <button type="button" class="text-action j-fill-debt">按全部欠款填入</button>':'')+
+                    (available < debt?' · 扣除以后已登记的还款或调整，本笔可还 ¥'+UI.amount(available):'')+
+                    (available&&!Store.settings.hideAmount?' <button type="button" class="text-action j-fill-debt">'+(available<debt?'按可还金额填入':'按全部欠款填入')+'</button>':'')+
                     '<div class="j-debt-after" aria-live="polite"></div></div>'
                   : '')
               : '<div class="field"><label>'+(state.type==='out'?'实际扣款账户':'收款账户')+'</label><div class="acct-chips j-acc">' +
@@ -274,7 +285,7 @@ Views.expense = (() => {
           if (fillDebt) fillDebt.onclick = () => {
             const fee = parseFee(state.fee);
             if (fee === null) { UI.toast('请先核对手续费','err'); return; }
-            state.amount = Store.fmtMinor(debt + (state.feeMode === 'deduct' ? fee : 0));
+            state.amount = Store.fmtMinor(available + (state.feeMode === 'deduct' ? fee : 0));
             amt.value = state.amount;
             paintBudget();
           };
@@ -292,11 +303,16 @@ Views.expense = (() => {
               payment.querySelector('summary span').textContent = state.paymentChannel || '选填';
             };
           }
-          body.querySelector('.j-date').onchange = e => { state.date = e.target.value; syncChips(); };
-          body.querySelector('.j-today').onclick = () => { state.date = U.todayStr(); body.querySelector('.j-date').value = state.date; syncChips(); };
+          function changeDate(date) {
+            state.date = date;
+            if (isRepayMode) render();
+            else { body.querySelector('.j-date').value = date; syncChips(); }
+          }
+          body.querySelector('.j-date').onchange = e => changeDate(e.target.value);
+          body.querySelector('.j-today').onclick = () => changeDate(U.todayStr());
           body.querySelector('.j-yest').onclick = () => {
             const y = new Date(); y.setDate(y.getDate() - 1);
-            state.date = U.dateStr(y); body.querySelector('.j-date').value = state.date; syncChips();
+            changeDate(U.dateStr(y));
           };
           function syncChips() {
             const today = U.todayStr();
@@ -313,7 +329,7 @@ Views.expense = (() => {
             if (after) {
               const remaining = debt - (transfer?.amountMinor || 0);
               after.textContent = !transfer ? '可按平台本期账单填写实际还款额。'
-                : remaining < 0 ? '抵扣金额超过账面欠款 ¥'+UI.amount(-remaining)
+                : transfer.amountMinor > available ? '抵扣金额超过可还欠款 ¥'+UI.amount(transfer.amountMinor-available)
                 : '记下后还欠 ¥'+UI.amount(remaining);
             }
             const rules=Store.budgetImpact({...state,type:advance?'advance':state.type,feeMinor:parseFee(state.fee),amountMinor:Store.parseAmount(state.amount)},editItem?.id);

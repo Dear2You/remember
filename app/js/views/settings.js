@@ -196,7 +196,7 @@ Views.settings = (() => {
             (it
               ? '<div class="field-row" style="margin-bottom:10px">' +
                 '<button class="btn ' + (it.archived ? 'btn-primary' : 'btn-ghost') + ' j-archive" style="flex:1">' + (it.archived ? '启用' : '停用') + '</button>' +
-                (Store.data.transactions.some(t => t.accountId === it.id || t.fromId === it.id || t.toId === it.id)
+                (Store.accountInUse(it.id)
                   ? '' : '<button class="btn btn-danger j-del" style="flex:1">删除账户</button>') +
                 '</div>'
               : '') +

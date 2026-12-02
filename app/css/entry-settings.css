@@ -117,3 +117,7 @@
   .settings-page .scene-choice .scene-thumb { width: 44px; }
   .ledger-entry-panel .entry-fields .cat-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+.ledger-file-actions {display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;column-gap:12px;row-gap:2px;}
+.ledger-file-actions .text-action {white-space:nowrap;}
+.sheet-head .entry-bulk-link {margin-inline-start:auto;display:inline-flex;align-items:center;gap:5px;border:1px solid var(--hairline);border-radius:20px;background:var(--input-bg);color:var(--accent);padding:5px 11px;font:inherit;font-size:12px;font-weight:600;}
+.entry-bulk-link svg {width:16px;height:16px;}

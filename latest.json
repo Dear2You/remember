@@ -1,8 +1,8 @@
 {
-  "versionCode": 30800,
-  "versionName": "3.8",
-  "apkUrl": "https://github.com/Dear2You/remember/releases/download/v3.8/nianxiatian.apk",
-  "sha256": "9809a635f369a85bbde45c89ffad7f5936809ddd216321411ca992ab2c49d8e0",
-  "apkBlob": "778d7ac32df78fbe78f5635bc48a6e0e15961482",
-  "note": "v3.8：首页周历直达当天安排，四个快捷入口可自定义。预算新增逐日消费曲线，工时可按项目与日期核对工资。流水支持自定起止日、按工资期查询和导出匹配记录。"
+  "versionCode": 30900,
+  "versionName": "3.9",
+  "apkUrl": "https://github.com/Dear2You/remember/releases/download/v3.9/nianxiatian.apk",
+  "sha256": "f221b7f93a2b019864fda41fda73155171e63493b129288b6f969a83ce4424fd",
+  "apkBlob": "3765a059f6beb34b043a7ebea4a77d1ab0b7523a",
+  "note": "v3.9：多张订单截图可在本机离线识别，支持 CSV 和粘贴文字，一次核对并记入多笔，含重复与预算提示。资产页可按日期填实际余额或欠款，预览、撤销及恢复调整。"
 }

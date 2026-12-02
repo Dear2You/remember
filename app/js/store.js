@@ -68,6 +68,7 @@ const Store = {
       accounts: this.DEFAULT_ACCOUNTS(),
       categories: this.DEFAULT_CATS(),
       transactions: [],
+      balanceAdjustments: [],
       trips: [], // {id, name, bookId}，垫付和到账流水通过 tripId 归入行程
       budgets: [],      // {id, bookId, month:'YYYY-MM', categoryId:''|一级id, amountMinor}
       moneyPlans: [],   // 全账本月度消费上限与存钱计划，可从指定月份起沿用
@@ -131,6 +132,7 @@ const Store = {
     if (!Array.isArray(data.accounts) || !data.accounts.length) data.accounts = this.DEFAULT_ACCOUNTS();
     if (!Array.isArray(data.categories) || !data.categories.length) data.categories = this.DEFAULT_CATS();
     if (!Array.isArray(data.transactions)) data.transactions = [];
+    if (!Array.isArray(data.balanceAdjustments)) data.balanceAdjustments = [];
     if (!Array.isArray(data.trips)) data.trips = [];
     if (!data.trips.some(t => t.id === data.settings.activeTripId)) data.settings.activeTripId = '';
     if (!Array.isArray(data.budgets)) data.budgets = [];
@@ -353,8 +355,14 @@ const Store = {
   },
   account(id) { return this.data.accounts.find(a => a.id === id); },
   accountName(id) { const a = this.account(id); return a ? a.name : '已删除账户'; },
-  // 资产余额 = 期初 + 收入 - 支出 + 转入 - 转出
-  // 负债余额 = 期初欠款 + 刷卡支出(该账户的 out) - 还款(转入该账户的 transfer)
+  accountMovement(account, tx) {
+    const {id,type} = account;
+    const sign = type === 'liability' ? -1 : 1;
+    if (tx.type === 'transfer') return ((tx.toId === id ? 1 : 0) - (tx.fromId === id ? 1 : 0)) * sign * tx.amountMinor;
+    if (tx.accountId !== id) return 0;
+    if (tx.type === 'out' || tx.type === 'advance') return -sign * tx.amountMinor;
+    return type !== 'liability' && (tx.type === 'in' || tx.type === 'reimbursement') ? tx.amountMinor : 0;
+  },
   accountBalance(id, skipId, throughDate) {
     const a = this.account(id);
     if (!a) return 0;
@@ -362,18 +370,82 @@ const Store = {
     this.data.transactions.forEach(t => {
       if (skipId && t.id === skipId) return;
       if (throughDate && t.date > throughDate) return;
-      if (a.type === 'liability') {
-        if ((t.type === 'out' || t.type === 'advance') && t.accountId === id) bal += t.amountMinor;
-        if (t.type === 'transfer' && t.toId === id) bal -= t.amountMinor;      // 还款 → 欠款减少
-        if (t.type === 'transfer' && t.fromId === id) bal += t.amountMinor;    // 首版不支持，防御性处理
-      } else {
-        if ((t.type === 'in' || t.type === 'reimbursement') && t.accountId === id) bal += t.amountMinor;
-        if ((t.type === 'out' || t.type === 'advance') && t.accountId === id) bal -= t.amountMinor;
-        if (t.type === 'transfer' && t.toId === id) bal += t.amountMinor;
-        if (t.type === 'transfer' && t.fromId === id) bal -= t.amountMinor;
-      }
+      bal += this.accountMovement(a,t);
     });
+    for (const row of this.data.balanceAdjustments) {
+      if (row.accountId === id && !row.voided && (!throughDate || row.date <= throughDate)) bal += row.deltaMinor;
+    }
     return bal;
+  },
+  balanceReview(accountId, date, id = '') {
+    const account = this.account(accountId);
+    if (!account) throw new Error('请选择有效账户');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || U.dateStr(U.parseDate(date)) !== date || date > U.todayStr()) throw new Error('请选择今天或更早的有效日期');
+    const row = id && this.data.balanceAdjustments.find(r => r.id === id);
+    if (id && (!row || row.accountId !== accountId || row.date !== date)) throw new Error('这条调整记录已变化，请重新打开');
+    return {accountId,date,id,balance:this.accountBalance(accountId,null,date),revision:row ? row.revision : '',type:account.type};
+  },
+  reviewedAdjustment(review) {
+    const now = this.balanceReview(review.accountId,review.date,review.id);
+    if (now.balance !== review.balance || now.revision !== review.revision || now.type !== review.type) throw new Error('账面金额或调整记录已变化，请重新核对');
+    return review.id && this.data.balanceAdjustments.find(row => row.id === review.id);
+  },
+  laterAccountMovements(account, cutoff, skipId) {
+    const later = new Map();
+    const add = (date, movement) => {
+      if (date > cutoff && movement) later.set(date, (later.get(date) || 0) + movement);
+    };
+    for (const tx of this.data.transactions) if (!skipId || tx.id !== skipId) add(tx.date,this.accountMovement(account,tx));
+    for (const row of this.data.balanceAdjustments) if (row.accountId === account.id && !row.voided) add(row.date,row.deltaMinor);
+    return [...later].sort(([a],[b])=>a.localeCompare(b));
+  },
+  repaymentRoom(id,date,skipId) {
+    if (!date) return {debt:0,available:0};
+    const debt = this.accountBalance(id,skipId,date);
+    let remaining = debt, available = debt;
+    for (const [,movement] of this.laterAccountMovements(this.account(id),date,skipId)) {
+      remaining += movement;
+      available = Math.min(available,remaining);
+    }
+    return {debt,available:Math.max(0,available)};
+  },
+  checkBalanceEffect(review, change) {
+    const account = this.account(review.accountId);
+    let balance = review.balance + change;
+    const check = date => {
+      if (!Number.isSafeInteger(balance)) throw new Error('金额超出可保存范围');
+      if (account.type === 'liability' && change < 0 && balance < 0) throw new Error(date + ' 的欠款将小于零，请先核对还款记录');
+    };
+    check(review.date);
+    for (const [date,movement] of this.laterAccountMovements(account,review.date)) { balance += movement; check(date); }
+  },
+  saveBalanceAdjustment(review, actualMinor, note = '') {
+    const row = this.reviewedAdjustment(review);
+    if (row?.voided) throw new Error('请先重新应用这条调整');
+    if (!Number.isSafeInteger(actualMinor) || (review.type === 'liability' && actualMinor < 0)) throw new Error('请输入有效的实际金额，欠款不能小于零');
+    note = String(note).trim();
+    if (note.length > 100) throw new Error('备注最多 100 个字');
+    const beforeMinor = row ? row.beforeMinor : review.balance;
+    const deltaMinor = actualMinor - beforeMinor;
+    if (!Number.isSafeInteger(deltaMinor) || !Number.isSafeInteger(beforeMinor)) throw new Error('金额超出可保存范围');
+    if (!deltaMinor) throw new Error(row ? '要取消这笔差额，请撤销调整' : '实际金额与账面一致，无需调整');
+    this.checkBalanceEffect(review, deltaMinor - (row?.deltaMinor || 0));
+    const patch = {beforeMinor,deltaMinor,note,revision:U.id()};
+    if (row) { this.mutate(() => Object.assign(row,patch)); return row.id; }
+    const item = {...patch,id:U.id(),accountId:review.accountId,date:review.date,createdAt:Date.now(),voided:false};
+    this.mutate(d => d.balanceAdjustments.push(item));
+    return item.id;
+  },
+  toggleBalanceAdjustment(review) {
+    const row = this.reviewedAdjustment(review);
+    if (!row) throw new Error('请选择一条调整记录');
+    this.checkBalanceEffect(review,row.voided ? row.deltaMinor : -row.deltaMinor);
+    this.mutate(() => Object.assign(row,{voided:!row.voided,revision:U.id()}));
+  },
+  deleteBalanceAdjustment(review) {
+    const row = this.reviewedAdjustment(review);
+    if (!row?.voided) throw new Error('请先撤销调整再删除记录');
+    this.mutate(d => { d.balanceAdjustments = d.balanceAdjustments.filter(r=>r.id!==row.id); });
   },
   totalAssets() { return this.accounts().filter(a => a.type !== 'liability').reduce((s, a) => s + this.accountBalance(a.id), this.tripTotals().pending); },
   totalLiabilities() { return this.accounts().filter(a => a.type === 'liability').reduce((s, a) => s + Math.max(this.accountBalance(a.id), 0), 0); },
@@ -390,12 +462,16 @@ const Store = {
     return item;
   },
   updateAccount(id, patch) {
+    if (patch.type && patch.type !== this.account(id)?.type && this.data.balanceAdjustments.some(r=>r.accountId===id)) throw new Error('有余额调整记录的账户不能更改类型');
     if (patch.type === 'liability' && (this.data.savingGoals.some(g => g.accountId === id) || this.preferredSavingAccount?.()?.id===id)) throw new Error('存钱账户需保持资产类型');
     this.mutate(d => { const it = d.accounts.find(x => x.id === id); if (it) Object.assign(it, patch, { id: it.id }); });
   },
+  accountInUse(id) {
+    return this.data.transactions.some(t => t.accountId === id || t.fromId === id || t.toId === id) ||
+      this.data.savingGoals.some(g => g.accountId === id) || this.data.balanceAdjustments.some(r=>r.accountId===id);
+  },
   removeAccount(id) {
-    const used = this.data.transactions.some(t => t.accountId === id || t.fromId === id || t.toId === id) || this.data.savingGoals.some(g => g.accountId === id);
-    if (used) return false;
+    if (this.accountInUse(id)) return false;
     this.mutate(d => { d.accounts = d.accounts.filter(a => a.id !== id); if(d.settings.savingAccountId===id)d.settings.savingAccountId=''; });
     return true;
   },
@@ -477,6 +553,11 @@ const Store = {
   // o: {bookId, type, amountMinor, accountId?, fromId?, toId?, categoryId?, note, date}
   // 校验：in 只能资产账户；还款额 ≤ 当前负债
   addTransaction(o) {
+    const item = this.newTransaction(o);
+    this.mutate(d => this.appendTransaction(d,item));
+    return item;
+  },
+  newTransaction(o) {
     if (o.transferFeeFor) throw new Error('手续费请在对应转账中登记');
     const now = Date.now();
     const item = {
@@ -493,15 +574,15 @@ const Store = {
     if (item.type === 'transfer') { item.feeMinor=o.feeMinor ?? 0; item.feeMode=o.feeMode || 'extra'; }
     this.validateTransaction(item);
     this.checkTripChange(null,item);
-    this.mutate(d => {
-      d.transactions.push(item);
-      this.syncTransferFee(d,item);
-      if(item.subscriptionId){const sub=d.subscriptions.find(s=>s.id===item.subscriptionId);if(sub.nextDue===item.subscriptionDue)sub.nextDue=this.nextSubscriptionDate(sub);}
-      if (item.type === 'reimbursement') d.settings.lastReceiptAccountId = item.accountId;
-      else if (item.type !== 'transfer' && item.accountId) d.settings.lastAccountId = item.accountId;
-      if (item.bookId && !item.tripId) d.settings.lastBookId = item.bookId;
-    });
     return item;
+  },
+  appendTransaction(d,item) {
+    d.transactions.push(item);
+    if (item.type === 'transfer') this.syncTransferFee(d,item);
+    if(item.subscriptionId){const sub=d.subscriptions.find(s=>s.id===item.subscriptionId);if(sub.nextDue===item.subscriptionDue)sub.nextDue=this.nextSubscriptionDate(sub);}
+    if (item.type === 'reimbursement') d.settings.lastReceiptAccountId = item.accountId;
+    else if (item.type !== 'transfer' && item.accountId) d.settings.lastAccountId = item.accountId;
+    if (item.bookId && !item.tripId) d.settings.lastBookId = item.bookId;
   },
   validateTransaction(item, previousId) {
     if(!/^\d{4}-\d{2}-\d{2}$/.test(item.date || '')||U.dateStr(U.parseDate(item.date))!==item.date)throw new Error('请选择有效日期');
@@ -524,8 +605,8 @@ const Store = {
       const from = this.account(item.fromId), to = this.account(item.toId);
       if (!from || !to || from.id === to.id) throw new Error('请选择两个不同的账户');
       if (from.type === 'liability') throw new Error('首版不支持从负债账户转出');
-      if (to && to.type === 'liability' && item.amountMinor > Math.max(this.accountBalance(item.toId, previousId), 0)) {
-        throw new Error('还款金额不能超过当前欠款');
+      if (to.type === 'liability' && item.amountMinor > this.repaymentRoom(to.id,item.date,previousId).available) {
+        throw new Error('还款金额不能超过所选日期的可还欠款，请核对已有还款及调整记录');
       }
     }
   },
@@ -1356,6 +1437,19 @@ const Store = {
       try { this.validateMoneyBackup(d); } catch(e) { return {ok:false,msg:e.message}; }
     }
     const isDate = date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && U.dateStr(U.parseDate(date)) === date;
+    const adjustmentIds = new Set();
+    for (const row of d.balanceAdjustments || []) {
+      const account = d.accounts.find(a => a.id === row.accountId);
+      const actual = row.beforeMinor + row.deltaMinor;
+      if (!account || typeof row.id !== 'string' || !row.id || adjustmentIds.has(row.id) ||
+          !isDate(row.date) || !Number.isSafeInteger(row.beforeMinor) || !Number.isSafeInteger(row.deltaMinor) || !row.deltaMinor ||
+          !Number.isSafeInteger(actual) || (account.type === 'liability' && actual < 0) ||
+          typeof row.voided !== 'boolean' || typeof row.revision !== 'string' || !row.revision ||
+          !Number.isSafeInteger(row.createdAt) || typeof row.note !== 'string' || row.note.length > 100) {
+        return {ok:false,msg:'备份中的余额调整记录无效'};
+      }
+      adjustmentIds.add(row.id);
+    }
     const validRecords = (d.worktimes || []).every(w => isDate(w.date) && typeof w.project === 'string' &&
       (w.payMode === 'month' ? !!this.validatePayrollBackup : w.payMode === 'day' ? this.validDailyPay(w) && (w.hours == null || (Number.isFinite(w.hours) && w.hours > 0 && w.hours <= 24 && +w.hours.toFixed(2) === w.hours))
         : (w.payMode == null || w.payMode === 'hour') && Number.isFinite(w.hours))) &&
@@ -1367,7 +1461,7 @@ const Store = {
       (d.habits || []).every(h => !h.freq || h.freq.type !== 'weekly' || Array.isArray(h.freq.days));
     if (!validRecords) return { ok: false, msg: '备份内有日期或记录格式错误，已中止导入' };
     const fields = [
-      ['transactions',' 笔账单'], ['worktimes',' 条工时'], ['salaryMonths',' 个工资周期'],
+      ['transactions',' 笔账单'], ['balanceAdjustments',' 次余额调整'], ['worktimes',' 条工时'], ['salaryMonths',' 个工资周期'],
       ['tasks',' 条待办'], ['events',' 条日程'], ['memos',' 条备忘'], ['habits',' 项习惯'],
       ['countdowns',' 个倒数日'], ['focusSessions',' 次专注'], ['trips',' 次出差'],
       ['subscriptions',' 项订阅'], ['budgets',' 项账本预算'], ['moneyPlans',' 个月度计划'],

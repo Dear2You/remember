@@ -106,6 +106,19 @@
       }
       return {days, limit, points, futureCount};
     },
+    budgetRules(draft) {
+      const month = draft.date.slice(0,7), root = this.catRoot(draft.categoryId)?.id || '';
+      const rules = [], plan = this.moneyPlan(month);
+      if (plan?.limitMinor) rules.push({key:'month',label:'每月消费上限',limit:plan.limitMinor,match:t => t.type==='out'});
+      const focus=this.spendingFocus(draft),focusLimit=plan?.focusLimits?.[focus];
+      if(focusLimit)rules.push({key:'focus:'+focus,label:focusNames[focus]+'专项额度',limit:focusLimit,match:t=>this.spendingFocus(t)===focus});
+      for (const c of ['',root].filter((v,i,a) => a.indexOf(v)===i)) {
+        const b = this.getBudget(draft.bookId,month,c);
+        if (b?.amountMinor) rules.push({key:JSON.stringify([draft.bookId,c]),bookId:draft.bookId,label:c?(this.category(c)?.name || '分类')+'预算':'账本总预算',limit:b.amountMinor,
+          match:t => t.type==='out' && t.bookId===draft.bookId && (!c || this.catRoot(t.categoryId)?.id===c)});
+      }
+      return rules;
+    },
     budgetImpact(draft, skipId) {
       const skipIds=new Set(skipId?[skipId,...this.data.transactions.filter(t=>t.transferFeeFor===skipId).map(t=>t.id)]:[]);
       if(draft.type==='transfer'){
@@ -113,17 +126,8 @@
         draft={...draft,type:'out',amountMinor:draft.feeMinor,categoryId:category?.id || '',accountId:draft.fromId};
       }
       if (draft.type !== 'out' || !dateOK(draft.date) || !minorOK(draft.amountMinor) || !draft.amountMinor) return [];
-      const month = draft.date.slice(0,7), root = this.catRoot(draft.categoryId)?.id || '';
-      const rules = [], plan = this.moneyPlan(month);
-      if (plan?.limitMinor) rules.push({label:'每月消费上限',limit:plan.limitMinor,match:t => t.type==='out'});
-      const focus=this.spendingFocus(draft),focusLimit=plan?.focusLimits?.[focus];
-      if(focusLimit)rules.push({label:focusNames[focus]+'专项额度',limit:focusLimit,match:t=>this.spendingFocus(t)===focus});
-      for (const c of ['',root].filter((v,i,a) => a.indexOf(v)===i)) {
-        const b = this.getBudget(draft.bookId,month,c);
-        if (b?.amountMinor) rules.push({label:c?(this.category(c)?.name || '分类')+'预算':'账本总预算',limit:b.amountMinor,
-          match:t => t.type==='out' && t.bookId===draft.bookId && (!c || this.catRoot(t.categoryId)?.id===c)});
-      }
-      const rows = this.monthTransactions('',month);
+      const rules = this.budgetRules(draft);
+      const rows = this.monthTransactions('',draft.date.slice(0,7));
       return rules.map(r => {
         const before = rows.filter(r.match).reduce((s,t) => s+t.amountMinor,0);
         const used = rows.filter(t => !skipIds.has(t.id) && r.match(t)).reduce((s,t) => s+t.amountMinor,0);

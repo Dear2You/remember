@@ -14,6 +14,8 @@ Views.ai = (() => {
       return 'v'+window.__APP_VERSION+' 功能手册\n'+titles.map(t=>'· '+t).join('\n')+'\n\n发送其中一个标题可查看步骤，例如“删除报销到账”。';
     }
     if (guideSections.has(text)) return guideSections.get(text);
+    if (/(截图|截屏|订单|流水文件|CSV)/i.test(text) && /导入|识别|记账|记帐|批量|多笔/.test(text)) return guideSections.get('批量导入订单');
+    if (/余额|资产金额|实际欠款/.test(text) && /调整|改|填实际/.test(text)) return guideSections.get('直接调整账户余额');
     if (/怎么|如何|在哪|哪里|找不到|能不能|可以.*吗/.test(text)) {
       if (/快捷入口|常用操作|首页位置|首页.*(?:快捷|工具)|周历/.test(text)) return guideSections.get('首页周历与快捷入口');
       if (/消费节奏|预算曲线|均摊|花钱速度/.test(text)) return guideSections.get('逐日查看消费节奏');

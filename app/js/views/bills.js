@@ -300,9 +300,10 @@ Views.bills = (() => {
       const bounds = allDates ? '全部日期' : range.start + ' 至 ' + range.end;
       const rangeLine = detailScope === 'custom' ? `<button class="ledger-dates j-edit-range" aria-label="修改流水起止日期">${bounds} ${UI.icon('calendar')}</button>` : '';
       const totals = `<section class="ledger-totals" aria-label="流水合计"><header><div class="ledger-caption">${UI.art('book')}<strong>${title}</strong><small>${filtered.length} 笔</small></div>
-        ${filtered.length && !hidden ? '<button class="text-action j-export-range">导出流水</button>' : ''}</header>${rangeLine}
+        <div class="ledger-file-actions"><button class="text-action j-import-orders">导入订单</button>${filtered.length && !hidden ? '<button class="text-action j-export-range">导出流水</button>' : ''}</div></header>${rangeLine}
         <dl>${values.map(([label,n,cls])=>`<div><dt>${label}</dt><dd class="${cls}">${number(n)}</dd></div>`).join('')}</dl></section>`;
       function bindTotals() {
+        root.querySelector('.j-import-orders').onclick=()=>Views.orderImport.open();
         const edit = root.querySelector('.j-edit-range');
         if (edit) edit.onclick = () => openRangeSheet(p);
         const save = root.querySelector('.j-export-range');
