@@ -66,7 +66,7 @@ const OrderImport = (() => {
     const book = clean(order.book);
     const bookId = book && Store.books().find(b=>b.name===book)?.id;
     const status=clean(order.status);
-    const warnings = [date.warning, order.uncertain && '请核对原文', status && !genericStatus.test(status) && '请核对支付状态', !type && '请核对收支类型',
+    const warnings = [date.warning, order.reviewReason || (order.uncertain && '请核对原文'), status && !genericStatus.test(status) && '请核对支付状态', !type && '请核对收支类型',
       account && !accountId && '原支付账户未匹配', book && !bookId && '原账本未匹配'].filter(Boolean);
     const id = clean(order.orderId).replace(/^['’]/,'');
     const categoryId = categoryFor(note,type || 'out',clean(order.category),clean(order.parent));
@@ -221,6 +221,205 @@ const OrderImport = (() => {
     return tabular ? fromOrders(tabular,defaultDate) : freeText(text,defaultDate);
   }
 
+  // Screenshots put the sign, merchant and transaction time in different columns or lines.
+  // Labelled receipt components stay in the same order but never supply its payable amount.
+  const actualLabel = /订单实付|实付(?:款|金额)?|实际(?:支付|付款|扣款|收款)(?:金额)?|(?:付款|支付|实收|收款)金额|实收|共支付/;
+  const componentLabel = /商品(?:总金额|总价|原价|总额|金额|合计|小计)|订单金额|原价|划线价|单价|小计|运费(?:险)?|配送费|打包费|服务费|(?:店铺|平台)?优惠(?:金额|券|价)?|立减|减免|抵扣|补贴|红包|预计|应付(?:金额)?|数量/;
+  const priceLabels = new RegExp([actualLabel.source,componentLabel.source,'合计|总计'].join('|'),'g');
+  const priceLabelAtEnd = new RegExp('(?:'+priceLabels.source+')\\s*[:：]?\\s*¥?\\s*$');
+  const markedValue = /(?<![\d.,])(?:(?:[+-]\s*¥?\s*|¥\s*[+-]?\s*)\d[\d,.]*|\d[\d,.]*\s*元)(?![\d.,A-Za-z])/g;
+  const clockText = /\b\d{1,2}:\d{2}(?::\d{2})?\b/g;
+  const imageNavigation = /^(?:账单明细|交易明细|账单详情|交易详情|订单详情|微信支付|支付账单|支付宝账单|全部账单|全部交易|全部订单|我的订单|账单|筛选|搜索|交易记录|支付有优惠|查看详情|查看物流|联系商家|申请退款|申请售后|再次购买|删除订单|更多|(?:全部(?:订单)?|待付款|待支付|待发货|待收货|待评价|评价|退款\/?售后){2,})$/;
+  const summaryLine = /^(?:总(?:支出|收入)|(?:支出|收入)总额|本[日月年页](?:合计|收入|支出)|(?:合计|累计)(?:支出|收入)|(?:账户|可用|零钱|钱包)?余额\s*[:¥\d]|共\s*\d+\s*笔|(?:支出|收入)\s*[:¥\d].*(?:收入|支出)\s*[:¥\d])/;
+  const bankSummaryHeading = /^(?:(?:(?:上|本|当|该)[年月周日]|(?:\d{4}年)?\d{1,2}月(?:份)?|累计)\s*(?:结余|收入|支出|收支)|结余|总收入|总支出|收入\s*支出|支出\s*收入)(?=\s|$|[:¥+\-\d]|收入|支出|结余)/;
+  const merchantField = /^(?:商户(?:名称|全称)|商品说明|交易对方|商品名称|收款方|商家名称|店铺名)\s*[:：]?\s*/;
+
+  function imageToken(raw, period, bank) {
+    let line = clean(raw).replace(/([\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g,'$1')
+      .replace(/^(今|昨)日(?=\s*(?:$|\d{1,2}:\d{2}))/,'$1天')
+      .replace(/[−﹣–—](?=\s*¥?\s*\d)/g,'-')
+      .replace(/(\d{4})\s*([./年-])\s*(\d{1,2})\s*([./月-])\s*(\d{1,2})/g,'$1$2$3$4$5');
+    let date = line.match(datePattern)?.[0];
+    if (!date) {
+      // A hyphen inside an ID and a decimal price are never month/day separators.
+      const short = line.match(/(?:^|\s)(\d{1,2})(?:月\s*|[-/])(\d{1,2})(?:日|号)?(?=\s|$)/);
+      if (short) { date=short[1]+'月'+short[2]+'日'; line=line.replace(short[0],' '+date+' '); }
+    }
+    if (date && period && /^\d{1,2}月/.test(date) && Number(date.split('月')[0])===period.month) {
+      const full=period.year+'年'+date;
+      line=line.replace(date,full);date=full;
+    }
+    const time=line.match(clockText);
+    let body=(date?line.replace(date,''):line).replace(clockText,'').replace(/(?:星期|周)[一二三四五六日天]/g,'')
+      .replace(/[【[(]?识别待核对[】\])]?/g,'').trim();
+    const id=line.match(receiptId)?.[1];
+    const meta=metadataLine.test(body) || /^(?:商户单号|订单号|银行卡尾号|尾号|交易对方账号|交易单号)/.test(body);
+    if (id || meta) return {line,date,time,meta:true,id,account:line.match(accountField)?.[1],prices:[]};
+    const dateOnly=!!date && !body;
+    // A statement title can be a cashback or fee description. Its signed right-hand column
+    // gives the posted transaction, even when the title itself includes "优惠" or "补贴".
+    const bankAmount = bank && body.match(/([+-]\s*(?:¥|[半着闻兰羊洋关])?\s*\d[\d,]*\.\d{2})\s*元?\s*$/);
+    if (bankAmount) {
+      const cleaned=bankAmount[1].replace(/([+-])\s*[半着闻兰羊洋关]\s*/,'$1¥');
+      const corrected=cleaned!==bankAmount[1];
+      const prefix=body.slice(0,bankAmount.index);
+      const earlier=prefix.match(/[+-]\s*(?:[¥半着闻兰羊洋关]\s*\d|\d[\d,]*\.\d+)|(?:^|\s)[+-]\s*\d+(?=\s|$)/);
+      return {line:line+(corrected?' 识别待核对':''),date,time,amountConflict:!!earlier,
+        name:prefix.slice(0,earlier?.index ?? prefix.length).trim(),
+        bankCurrency:cleaned.includes('¥'),prices:[{rank:1,raw:cleaned}]};
+    }
+    const labels=[...body.matchAll(priceLabels)];
+    const prices=[];
+    function scan(str,label) {
+      const rank=!label?1:actualLabel.test(label)?3:componentLabel.test(label)?0:2;
+      if (!rank) return;
+      if (label) {
+        const token=str.match(/^\s*[:=]?\s*(?:人民币\s*)?([+-]?\s*¥?\s*\d[\d,.]*)(.*)$/);
+        // "实付 1 8.60" and "实付 18.OO" need a person to read the original digits.
+        const raw=token && !/^\s*(?:[\d.,A-Za-z]|[-+~至到]\s*\d)/.test(token[2]) ? token[1] : '';
+        prices.push({rank,raw,label});
+      } else {
+        for (const match of str.matchAll(markedValue)) {
+          const token=match[0], signedInteger=/^[+-]\s*\d+$/.test(token);
+          // Hyphenated model/transaction IDs and serial numbers aren't payment amounts.
+          if (signedInteger && (/[A-Za-z0-9]$/.test(str.slice(0,match.index)) || /\d{8}/.test(token))) continue;
+          const fragmented=/^\s*[\d.,]/.test(str.slice(match.index+token.length));
+          prices.push({rank,raw:fragmented?'':token,bare:signedInteger});
+        }
+        if (!prices.length) {
+          const bare=str.match(/(?:^|\s)(\d+\.\d{1,2})\s*$/);
+          if (bare) prices.push({rank,raw:bare[1],bare:true});
+        }
+      }
+    }
+    const prefix=body.slice(0,labels[0]?.index ?? body.length);
+    scan(prefix,'');
+    labels.forEach((label,i)=>scan(body.slice(label.index+label[0].length,labels[i+1]?.index),label[0]));
+    let name=prefix.replace(markedValue,'').replace(/(?:^|\s)\d+\.\d{1,2}\s*$/,'')
+      .replace(/(?:交易成功|支付成功|已付款|已支付|订单已完成|已完成|买家已付款|待发货|待收货|待评价)/g,'')
+      .replace(merchantField,'')
+      .replace(/(?:共\s*\d+\s*件|^[\s:|·>]+|[\s:|·>]+$)/g,'').trim();
+    const statusOnly=genericStatus.test(body)||cancelled.test(body)&&/^(?:交易|订单|退款|待付|待支|已取|已退|支付失败)/.test(body)&&!prices.length;
+    if (statusOnly || !/[a-z\u3400-\u9fff]/i.test(name) || /^(?:[a-z]|入账|收入|支出|实付|商户消费|支付|付款|收款)$/i.test(name)) name='';
+    const merchant=merchantField.test(body) || name && /交易成功|已完成|待发货|待收货|待评价/.test(body);
+    return {line,date,time,dateOnly,name,prices,merchant,meta:merchantField.test(body),component:labels.some(m=>componentLabel.test(m[0])),statusOnly};
+  }
+
+  function parseImage(input,today=U.todayStr()) {
+    const text=String(input ?? '').replace(/\r\n?/g,'\n');
+    if (text.length>2_000_000) throw new Error('订单文本过长，请分批导入');
+    const raw=text.split('\n').map(clean);
+    // The balance printed under each bank transaction is metadata, often OCR'd as another price.
+    const bankFooter=s=>/余[额颔領額]/.test(s) && (/\d{1,2}:\d{2}/.test(s) || /卡\s*[(（*尾\d]/.test(s));
+    const bank=raw.some(bankFooter);
+    const tokens=[];
+    let period=null, inSummary=false, inBankSummary=false;
+    for (let i=0;i<raw.length;i++) {
+      let line=raw[i];
+      if (!line) { tokens.push({boundary:true});continue; }
+      if (bank) {
+        if (bankSummaryHeading.test(line)) {
+          // A totals card can occur between two dated groups on a long statement.
+          // Detached numbers directly above its labels are also totals, unless attached to a merchant.
+          while(tokens.length && tokens.at(-1).prices?.length && !tokens.at(-1).name &&
+                !tokens.at(-2)?.name && !tokens.at(-1).date) tokens.pop();
+          tokens.push({section:true});inBankSummary=true;continue;
+        }
+        if (bankFooter(line)) {
+          const prefix=line.split(/(?:储|借|贷|信).{0,6}?卡|余[额颔領額]/)[0].trim();
+          if (/[+-−]\s*\D?\s*\d[\d,.]*/.test(prefix.replace(datePattern,''))) tokens.push(imageToken(prefix,period,true));
+          tokens.push({boundary:true});continue;
+        }
+        if (/^(?:\D{0,4}卡\s*[(（*尾\d]|余[额颔領額]|明细账本)/.test(line)) continue;
+      }
+      const month=line.match(/^(?:(\d{4})年)?(\d{1,2})月(?:账单)?(?=\s*(?:$|支出|收入))/);
+      if (month || imageNavigation.test(line.replace(/\s/g,''))) {
+        if (month) {period=month[1]?{year:month[1],month:+month[2]}:null;tokens.push({section:true});}
+        inSummary=true; continue;
+      }
+      if (summaryLine.test(line) || inSummary && /^(?:支出|收入)\s*[:¥\d]/.test(line)) continue;
+      inSummary=false;
+      // Join only known split labels and values, never join two arbitrary numeric fragments.
+      if (/^(?:交易|支付|付款|下单|订单)(?:时间|日期)\s*[:：]?$/.test(line) && raw[i+1] && datePattern.test(raw[i+1])) line+=' '+raw[++i];
+      else if (/^(?:交易单号|订单(?:编号|号)|商户单号|交易流水号)\s*[:：]?$/.test(line) && /^[\w-]{5,100}$/.test(raw[i+1] || '')) line+=' '+raw[++i];
+      else if (priceLabelAtEnd.test(line) && /^(?:[+−-]\s*)?[¥￥]?\s*\d[\d.,]*\s*元?$/.test(raw[i+1] || '')) line+=' '+raw[++i];
+      const token=imageToken(line,period,bank);
+      if (inBankSummary) {
+        // A date, a merchant and signed charge, or a split merchant/amount pair with
+        // its own balance footer provides evidence that transaction rows have resumed.
+        const splitMerchant=token.name && /^[+−-]\s*\D?\s*\d/.test(raw[i+1] || '') && bankFooter(raw[i+2] || '');
+        const merchantCharge=token.name && !/^(?:收入|支出|合计|总计|结余)$/.test(token.name) &&
+          token.prices.some(p=>/[+-]/.test(p.raw));
+        if (!token.date && !merchantCharge && !splitMerchant) continue;
+        inBankSummary=false;
+      }
+      // Unlabelled values below the last balance can be monthly totals. Only use an amount
+      // from a bank screenshot when the row actually carries a direction or payment label.
+      if (bank) token.prices=token.prices.filter(p=>p.rank>1 || /[+-]/.test(p.raw));
+      if (token.prices.length || token.name || token.meta || token.date || token.statusOnly || token.component || /识别待核对/.test(line) || ignoredReason(line)) tokens.push(token);
+    }
+    // A missing symbol in a consistently formatted bank column can mean that OCR clipped a digit.
+    const withCurrency=tokens.filter(t=>t.bankCurrency===true).length;
+    const withoutCurrency=tokens.filter(t=>t.bankCurrency===false);
+    if (withCurrency>=2 && withCurrency>withoutCurrency.length) {
+      for (const t of withoutCurrency) t.line+=' 识别待核对';
+    }
+    // Plain item prices before a total belong to one receipt. A signed transaction is a ledger entry.
+    let finalAhead=false;
+    for(let i=tokens.length-1;i>=0;i--) {
+      const t=tokens[i];
+      if(t.section || t.boundary || t.dateOnly) finalAhead=false;
+      t.finalAhead=finalAhead;
+      if (t.prices?.some(p=>p.rank>1)) finalAhead=true;
+    }
+    const orders=[];
+    let entries=[],sharedDate='',hasPrice=false,hasFinal=false,hasSigned=false;
+    function flush() {
+      if (!entries.length) return;
+      const candidates=entries.flatMap(e=>e.prices);
+      const rank=candidates.reduce((best,p)=>Math.max(best,p.rank),0);
+      const best=candidates.filter(p=>p.rank===rank);
+      const numbers=best.map(p=>p.raw.replace(/[¥元\s+-]/g,''));
+      const distinct=new Set(numbers.map(n=>Store.parseAmount(n)));
+      const conflict=entries.some(e=>e.amountConflict);
+      const amount=!conflict && distinct.size===1 && !distinct.has(null)?numbers[0]:'';
+      // Ignore thumbnail OCR noise ahead of the store/status line when naming a shopping order.
+      const merchantIndex=entries.findIndex(e=>e.merchant && e.name);
+      const names=entries.slice(Math.max(0,merchantIndex)).map(e=>e.name).filter(Boolean);
+      const note=[...new Set(names)].slice(0,2).join(' · ');
+      const content=entries.map(e=>e.line).join(' ');
+      const dates=[...new Set(entries.map(e=>e.date).filter(Boolean))];
+      const reason=ignoredReason(content);
+      if (reason || rank || entries.some(e=>e.component)) {
+        const income=/^\s*\+/.test(best[0]?.raw || '') || /实收|实际收款|收款金额/.test(best[0]?.label || '') ||
+          !best.some(p=>p.raw.includes('-')||actualLabel.test(p.label || '')) && /收入|收款|到账/.test(note);
+        const account=entries.find(e=>e.account)?.account || '';
+        const reviewReason=dates.length>1?'交易日期不一致，请核对':conflict?'同一行有多个发生额，请核对金额和方向':!amount?'请核对实付金额':
+          /识别待核对/.test(content)?'图片文字可能有误，请核对':
+          best.some(p=>p.bare) ? '请核对金额和收支方向' : !note || rank===2 || pendingStatus.test(content)?'请核对原文':'';
+        orders.push({date:dates.length>1?'':dates[0] || sharedDate,note:note || '订单',type:income?'in':'out',amount,
+          account,orderId:entries.find(e=>e.id)?.id,reviewReason,skipReason:reason});
+      } else if (note && !bank) orders.push({note,skipReason:'没有找到订单实付金额'});
+      entries=[];hasPrice=hasFinal=hasSigned=false;
+    }
+    for (const t of tokens) {
+      if (t.section || t.boundary) {flush();if(t.section) sharedDate='';continue;}
+      if (t.dateOnly) {
+        if(t.time && entries.length) {entries.push(t);if(hasPrice) flush();}
+        else {if(hasPrice || bank) flush();sharedDate=t.date;}
+        continue;
+      }
+      const standalone=t.name && !t.component && !t.meta;
+      if(hasPrice && standalone && (hasFinal || hasSigned || !t.finalAhead || t.prices.some(p=>p.rank>1))) flush();
+      entries.push(t);
+      hasPrice ||= t.prices.length>0;
+      hasFinal ||= t.prices.some(p=>p.rank>1);
+      hasSigned ||= t.prices.some(p=>p.rank===1 && /^[+-]/.test(p.raw));
+    }
+    flush();
+    return fromOrders(orders,today);
+  }
+
   function signature(t) {
     const note=clean(t.note).replace(/\s+/g,' ').toLowerCase();
     return JSON.stringify([t.bookId,t.accountId,t.date,t.type,t.amountMinor,note,note?'':t.categoryId]);
@@ -296,5 +495,5 @@ const OrderImport = (() => {
     });
     return {added:pending.length,duplicates:checked.length-pending.length};
   }
-  return {parse,fromOrders,prepare,commit,budgetWarnings};
+  return {parse,parseImage,fromOrders,prepare,commit,budgetWarnings};
 })();

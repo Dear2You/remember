@@ -184,3 +184,106 @@ test('批量确认计算跨账本月限额、专项与独立账本预算，金�
   store.settings.hideAmount=true;
   assert.doesNotMatch(importer.budgetWarnings(rows).join('\n'),/¥/);
 });
+
+test('截图按商户拆分右侧与独占一行的带符号金额，时间在下方，月汇总不入账',()=>{
+  const {importer}=fixture();
+  const input=['全部账单','2026年11月','支出 ¥880.00 收入 ¥340.00','菜市场 −18.60','11-27 12:36',
+    '家教课时费','+120.00','11月26日 19:20','地铁-4.00','2026-11-25 09:17'].join('\n');
+  const rows=importer.parseImage(input,today).rows;
+  assert.deepEqual(plain(rows.map(r=>[r.note,r.date,r.type,r.amountMinor,r.selected])),[
+    ['菜市场','2026-11-27','out',1860,true],['家教课时费','2026-11-26','in',12000,true],['地铁','2026-11-25','out',400,true]]);
+  const [partial]=importer.parseImage('便利店 −12.50\n11/27 20:05',today).rows;
+  assert.equal(partial.date,'2026-11-27');
+  assert.match(partial.warning,/缺少年份/);
+  assert.equal(partial.selected,false);
+});
+
+test('截图优先实付款，详情日期与订单号可分行，商品总额、运费及优惠独立处理',()=>{
+  const {importer}=fixture();
+  const image=['支付成功','桥头书店','商品原价 59.00','运费 5.00','店铺优惠 -10.00','实付款','54.00',
+    '交易时间','2026-11-25 19:36','订单号','4200000000000000001234','付款方式：零钱'].join('\n');
+  const [row]=importer.parseImage(image,today).rows;
+  assert.deepEqual([row.note,row.date,row.amountMinor,row.accountId,row.sourceKey,row.selected],
+    ['桥头书店','2026-11-25',5400,'acc-wx','order:4200000000000000001234',true]);
+  const [total]=importer.parseImage('2026-11-25\n样例水果店\n商品总额 ¥128.00\n运费 ¥8.00\n红包抵扣 -¥30.00\n合计 ¥106.00',today).rows;
+  assert.equal(total.amountMinor,10600);
+  assert.equal(total.selected,false);
+  const paid=importer.parseImage('2026-11-25\n新鲜果园\n原价 ¥65.00 优惠 -¥3.50 实付 ¥61.50\n书店 实付 ¥36.00',today).rows;
+  assert.deepEqual(plain(paid.map(r=>[r.note,r.amountMinor,r.selected])),[['新鲜果园',6150,true],['书店',3600,true]]);
+  const [bottom]=importer.parseImage('支付成功\n-28.00\n商户名称：文具店\n交易时间：2026-11-26 13:40',today).rows;
+  assert.deepEqual([bottom.note,bottom.amountMinor,bottom.date],['文具店',2800,'2026-11-26']);
+  const tabs=importer.parseImage('我的订单\n全部 待付款 待发货 待收货 退款/售后\n2026-11-25\n余额 ¥245.00\n晚餐 实付 16.80',today);
+  assert.deepEqual(plain(tabs.rows.map(r=>[r.note,r.amountMinor,r.selected])),[['晚餐',1680,true]]);
+});
+
+test('截图中的退款、取消、转账、月统计及订单编号不会成为一笔消费',()=>{
+  const {importer}=fixture();
+  const result=importer.parseImage(['2026-11-25','早餐铺-8.50','生鲜店 +32.00','12:38','商品退款 +25.00',
+    '17:50','待付款茶杯 ¥15.00','校外超市 −66.00','交易已取消','转账 −60.00'].join('\n'),today);
+  assert.deepEqual(plain(result.rows.map(r=>[r.note,r.amountMinor,r.type])),[['早餐铺',850,'out'],['生鲜店',3200,'in']]);
+  assert.equal(result.skipped.length,4);
+  const noPay=importer.parseImage('2026年11月28日\n订单编号\n1234567890123456\n尾号 1899\n原价 ¥45.00\n优惠券 -5.00\n共 3 件\n待付款',today);
+  assert.equal(noPay.rows.length,0);
+  assert.equal(noPay.skipped.length,1);
+  assert.equal(importer.parseImage('2026年11月 支出¥22.30 收入¥0.00\n订单号 1922344888\n型号 C-1234\n数量 1',today).rows.filter(r=>r.amountMinor).length,0);
+});
+
+test('截图缺少可信实付时保留待核对，疑似数字粘连、错位或 OCR 标记均不会自动勾选',()=>{
+  const {importer}=fixture();
+  for(const text of ['原价 ¥36.00\n优惠 ¥3.00','实付 1 8.60','实付 ¥12.OO','实付 ¥3,0.22','实付 ¥33.00\n实付 ¥36.00']) {
+    const [row]=importer.parseImage('2026-11-28\n点心铺\n'+text,today).rows;
+    assert.equal(row.amountMinor,null,text);
+    assert.equal(row.selected,false,text);
+  }
+  const [row]=importer.parseImage('2026-11-28\n便当 实付 ¥23.50 【识别待核对】',today).rows;
+  assert.deepEqual([row.note,row.amountMinor,row.selected],['便当',2350,false]);
+  assert.match(row.warning,/图片文字/);
+  const [bare]=importer.parseImage('2026-11-28\n茶室 18.50',today).rows;
+  assert.equal(bare.amountMinor,1850);
+  assert.equal(bare.selected,false);
+});
+
+test('银行流水截图只取带方向的发生额，逐行余额、余额变体和页末月统计都不生成消费',()=>{
+  const {importer}=fixture();
+  const lines=['收支明细','银行卡选择','2025-06-12','玩具图书馆 -闻24.60',
+    '借记卡(0001) 09:10 余额:兰8,076.45','电影优惠补贴 +半6.25',
+    '借记卡(0001) 10:12 余额:¥8,082.70','转账 -¥80.00','借记卡(0001) 11:30 余额 ¥8,002.70',
+    'City Market -41.20','储蓄卡(0001) 12:30 余额 ¥7,961.50','5月','¥168.99','¥268.99','¥100.00','结余 收入 支出'];
+  const result=importer.parseImage(lines.join('\n'),today);
+  assert.deepEqual(plain(result.rows.map(r=>[r.note,r.amountMinor,r.type,r.date,r.selected])),[
+    ['玩具图书馆',2460,'out','2025-06-12',false],['电影优惠补贴',625,'in','2025-06-12',false],
+    ['City Market',4120,'out','2025-06-12',false]]);
+  assert.equal(result.skipped.length,1);
+  assert.match(result.skipped[0].reason,/资金往来/);
+});
+
+test('截图分组的今日和昨日按截屏日期换算，商户名称内的昨日保留',()=>{
+  const {importer}=fixture();
+  const {rows}=importer.parseImage('今日\n昨日书店 -¥24.00\n昨日\n花店 -¥13.00','2025-03-01');
+  assert.deepEqual(plain(rows.map(r=>[r.note,r.date])),[['昨日书店','2025-03-01'],['花店','2025-02-28']]);
+});
+
+test('银行流水截图的独立结余和上月统计不是交易，跨月汇总后的明细继续识别',()=>{
+  const {importer}=fixture();
+  const entry=['2026-11-25','音乐书店 -¥24.00','借记卡(0001) 09:10 余额 ¥200.00'];
+  const totals=['上月结余','-¥350.25','上月支出 +¥120.60'];
+  const result=parts=>plain(importer.parseImage(parts.join('\n'),today).rows.map(r=>[r.date,r.note,r.amountMinor]));
+  assert.deepEqual(result([...entry,...totals]),[['2026-11-25','音乐书店',2400]]);
+  const previous=['2026-10-24','社区果园','-¥31.00','借记卡(0001) 17:20 余额 ¥145.00'];
+  assert.deepEqual(result([...entry,'-¥188.00','结余 收入 支出','+¥460.00',...previous]),[
+    ['2026-11-25','音乐书店',2400],['2026-10-24','社区果园',3100]]);
+  assert.deepEqual(result([...entry,...totals,...previous.slice(1)]),[
+    ['2026-11-25','音乐书店',2400],['','社区果园',3100]]);
+});
+
+test('银行截图同一行有多个带符号金额，保留待核对草稿且发生额留空',()=>{
+  const {importer}=fixture();
+  for (const ambiguous of ['店铺 -¥18.00 +¥18.00','店铺 -12.00 -¥19.00']) {
+    const text=['2026-11-25',ambiguous,'借记卡(0001) 09:10 余额 ¥200.00','花店 -¥14.25',
+      '借记卡(0001) 09:05 余额 ¥218.00'].join('\n');
+    const [first,second]=importer.parseImage(text,today).rows;
+    assert.deepEqual([first.note,first.amountMinor,first.selected],['店铺',null,false]);
+    assert.match(first.warning,/多个发生额/);
+    assert.deepEqual([second.note,second.amountMinor,second.selected],['花店',1425,true]);
+  }
+});

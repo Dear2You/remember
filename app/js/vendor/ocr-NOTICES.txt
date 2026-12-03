@@ -1,5 +1,10 @@
 Offline simplified Chinese order OCR
 
+This application also includes a modified copy of the English tessdata_fast model (Apache-2.0).
+For numeric and Latin text recognition, the app retains its LSTM, character set, recoder and version.
+The word dictionaries have been removed by tools/vendor-order-ocr.py.
+Source: https://github.com/tesseract-ocr/tessdata_fast/tree/87416418657359cb625c412a48b6e1d6d41c29bd
+
 tesseract-wasm v0.11.0 by Robert Knight and contributors (BSD-2-Clause), https://github.com/robertknight/tesseract-wasm
 
 BSD 2-Clause License

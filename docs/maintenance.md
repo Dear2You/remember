@@ -8,7 +8,7 @@
 
 ## 已发布基线与入口
 
-本说明更新于 2026-12-02，当前应用为 **v3.9 / 30900**，对应 `v3.9` 标签。接手时核对 `latest.json`、`app/index.html`、Git 标签和 GitHub Releases，取得当时的版本。
+本说明更新于 2026-12-03，当前应用为 **v3.10 / 31000**，对应 `v3.10` 标签。接手时核对 `latest.json`、`app/index.html`、Git 标签和 GitHub Releases，取得当时的版本。
 
 - 公开仓库：[Dear2You/remember](https://github.com/Dear2You/remember)。应用内更新依赖公开读取清单和安装包。
 - 包名：`com.nianxiatian.app`。Android最低API24、目标API35，原生Java外壳加载随包附带的HTML/CSS/JavaScript。
@@ -34,7 +34,7 @@
 
 ## 离线订单识别与对账
 
-订单文字与 CSV 解析在 `app/js/order-import.js`，入口在 `app/js/views/order-import.js`。截图由 `app/js/order-image.js` 分段交给后台线程识别。固定版引擎和简体中文模型随 APK 附带，仅选图时载入，无需联网或 API Key。运行 `python tools/vendor-order-ocr.py` 可校验来源并重新生成 `app/js/vendor/order-ocr-pack.js`。版本和哈希在脚本中，第三方许可在同目录的 `ocr-NOTICES.txt`。成品要用本地文件入口跑 `tests/browser/order-image.cjs`，避免浏览器开发服务器掩盖 WebView 的文件访问限制。
+截图原文交给 `OrderImport.parseImage`，粘贴文字和 CSV 继续使用 `OrderImport.parse`；入口在 `app/js/views/order-import.js`。截图由 `app/js/order-image.js` 按版面分段交给后台线程。随包的简体中文模型和金额复核用的精简英文模型均可离线使用。运行 `python tools/vendor-order-ocr.py` 可按固定版本、哈希及字典裁减规则重新生成 `app/js/vendor/order-ocr-pack.js`，许可在同目录的 `ocr-NOTICES.txt`。文件入口测试覆盖银行双列流水、收支符号、深浅色和局部重读，见[截图识别验收](qa-3.10.md)。测试只提交人工样例。
 
 Android 多选由 `MainActivity.onShowFileChooser` 转交系统文件选择器，并读取返回的多份文档。批量提交复用单笔账的流水与预算规则。余额差额则由 `Store.saveBalanceAdjustment` 存在 `balanceAdjustments`，计入对应日期起的账户余额。变动时同时检查截止日的账面、还款和完整备份，参见[本版检查](qa-3.9.md)。
 
