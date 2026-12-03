@@ -63,7 +63,10 @@
 .oi-item-text small { color: var(--text-2); font: 12px/1.45 var(--ui-font); }
 .oi-item-text small.oi-reason { color: var(--accent); }
 .oi-item-amount { font: 550 16px/1.3 Georgia,var(--ui-font); font-variant-numeric: tabular-nums; text-align: end; overflow-wrap: anywhere; }
-.oi-duplicate .oi-item-amount { color: var(--text-2); }
+.oi-duplicate .oi-item-amount,.oi-own .oi-item-amount { color: var(--text-2); }
+.oi-purpose {grid-column:2;display:flex;align-items:center;gap:8px;margin:0 0 6px;color:var(--text-2);font-size:12px;}
+.order-import .oi-purpose select {width:auto;max-width:100%;min-height:34px;padding:4px 7px;color:var(--accent);font-size:12px;}
+.oi-own-help {grid-column:2;margin:0 0 8px;color:var(--text-2);font-size:12px;line-height:1.45;}
 .oi-detail>i { font: 17px/1 var(--ui-font); color: var(--text-2); }
 .oi-more { width: 100%; border-top: 1px solid var(--hairline); }
 .oi-totals { flex: 1 1 auto; color: var(--text); font: 550 13px/1.5 var(--ui-font); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

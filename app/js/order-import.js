@@ -32,8 +32,17 @@ const OrderImport = (() => {
     return {date,warning:withYear?'':'日期缺少年份，请核对'};
   }
 
-  function ignoredReason(text) {
+  const wechatTransferLabel = label => clean(label).replace(/\s/g,'') === '微信转账';
+  const debitAmount = raw => /^(?:[-−﹣–—]\s*¥?|¥\s*[-−﹣–—])\s*\d/.test(clean(raw));
+  const creditAmount = raw => /^(?:\+\s*¥?|¥\s*\+)\s*\d/.test(clean(raw));
+  const wechatPaidStatus = status => /^(?:已转账|转账成功|对方已收款|对方已接收)$/.test(clean(status));
+  const wechatUnpaidStatus = /待收款|待领取|未收款|未领取|待对方|等待对方|待接收|已退还|已退回|转账退还|转账失败/;
+  function ignoredReason(text, wechatTransferExpense=false) {
     if (cancelled.test(text) || /(?:^|\s)取消(?:\s|$)/.test(text)) return '未支付、已取消或退款';
+    if (wechatTransferExpense) {
+      if (wechatUnpaidStatus.test(text) || /本人|自己|我的(?:银行卡|账户|零钱)|同名账户|互转|划转|归集|理财/.test(text)) return '该笔需核对用途或交易状态';
+      text=text.replace(/微信\s*转账|转账(?:备注|说明)\s*[:：]/g,'');
+    }
     if (special.test(text)) return '资金往来需在转账或出差入口登记';
     if (foreign.test(text)) return '请先核对外币的人民币实付额';
     return '';
@@ -57,7 +66,7 @@ const OrderImport = (() => {
     const date = getDate(order.date,today);
     const note = String(order.note ?? '').trim().slice(0,256);
     const type = {out:'out',in:'in',支出:'out',收入:'in',消费:'out',付款:'out',收款:'in'}[order.type];
-    const amountText = clean(order.amount).replace(/^(?:人民币|CNY\b|RMB\b|[¥￥])\s*/i,'');
+    const amountText = clean(order.amount).replace(/^[-−﹣–—+]\s*¥\s*(?=\d)/,'').replace(/^(?:人民币|CNY\b|RMB\b|[¥￥])\s*/i,'');
     const amountMinor = Store.parseAmount(amountText.replace(/^[+-]/,'').replace(/\s*元$/,''));
     const account = clean(order.account);
     const accountAlias = {'零钱':'微信零钱','支付宝余额':'支付宝','京东白条':'白条'}[account];
@@ -66,15 +75,19 @@ const OrderImport = (() => {
     const book = clean(order.book);
     const bookId = book && Store.books().find(b=>b.name===book)?.id;
     const status=clean(order.status);
-    const warnings = [date.warning, order.reviewReason || (order.uncertain && '请核对原文'), status && !genericStatus.test(status) && '请核对支付状态', !type && '请核对收支类型',
+    const warnings = [date.warning, order.reviewReason || (order.uncertain && '请核对原文'), status && !genericStatus.test(status) && !(order.wechatTransferExpense && wechatPaidStatus(status)) && '请核对支付状态', !type && '请核对收支类型',
       account && !accountId && '原支付账户未匹配', book && !bookId && '原账本未匹配'].filter(Boolean);
     const id = clean(order.orderId).replace(/^['’]/,'');
     const categoryId = categoryFor(note,type || 'out',clean(order.category),clean(order.parent));
     // Keep the source identity stable if the user corrects an extracted amount, note or date.
+    const statementTime = order.wechatTransferExpense && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(order.statementTime) ? order.statementTime : '';
+    const linePrefix = statementTime ? 'wx-time:'+statementTime+':' : 'line:';
     const sourceKey = /^[\w-]{5,100}$/.test(id) ? 'order:'+id :
-      date.date && amountMinor ? 'line:'+JSON.stringify([date.date,type||'out',amountMinor,note,account,book,order.category || '']) : '';
+      date.date && amountMinor ? linePrefix+JSON.stringify([date.date,type||'out',amountMinor,note,account,book,order.category || '']) : '';
     return {date:date.date,note,type:type || 'out',amountMinor,categoryId,accountId:accountId || '',bookId:bookId || '',
-      paymentChannel:clean(order.paymentChannel).slice(0,20), sourceKey,warning:warnings.join(' · '),selected:!warnings.length};
+      ...(order.wechatTransferExpense?{wechatTransferExpense:true}:{}),
+      ...(statementTime?{statementTime}:{}),
+      paymentChannel:order.wechatTransferExpense?'微信':clean(order.paymentChannel).slice(0,20), sourceKey,warning:warnings.join(' · '),selected:!warnings.length};
   }
 
   function fromOrders(orders, defaultDate = U.todayStr()) {
@@ -83,7 +96,8 @@ const OrderImport = (() => {
     for (const raw of orders) {
       if (!raw || typeof raw !== 'object') continue;
       const note = clean(raw.note), status=clean(raw.status);
-      const reason = raw.skipReason || ignoredReason([note,status,raw.type,raw.currency,raw.amount].filter(Boolean).join(' ')) ||
+      const checkedStatus=raw.wechatTransferExpense && wechatPaidStatus(status)?'':status;
+      const reason = raw.skipReason || ignoredReason([note,checkedStatus,raw.type,raw.currency,raw.amount].filter(Boolean).join(' '),raw.wechatTransferExpense) ||
         (['不计收支','不计入收支','/','中性'].includes(raw.type) ? '该条不计个人收支' : '');
       if (reason) skipped.push({text:(note || status || clean(raw.type)).slice(0,180),reason});
       else rows.push(normalize(raw,defaultDate));
@@ -130,6 +144,7 @@ const OrderImport = (() => {
     const idx=Object.fromEntries(Object.entries(columns).map(([key,labels])=>[key,labels.map(s=>names.indexOf(s)).find(n=>n>=0) ?? -1]));
     if (idx.amount<0 || idx.date<0) throw new Error('请使用包含日期和实付金额的订单明细表');
     const own = idx.book>=0 && idx.parent>=0 && names.includes('工资归属月份');
+    const wechatStatement=lines.slice(0,index).some(line=>/微信支付账单|微信账单/.test(line));
     const orders=[];
     for (const values of records) {
       if (!values.some(s=>s.trim())) continue;
@@ -141,11 +156,18 @@ const OrderImport = (() => {
       const kind=get('kind'), direction=get('direction'), product=get('product'), merchant=get('merchant');
       const note=get('note');
       const label=own ? note : [merchant,product].filter((v,i,a)=>v && v!=='/' && a.indexOf(v)===i).join(' · ') || (note==='/' ? '' : note);
-      const status=get('status'), amount=get('amount');
-      const skipReason=ignoredReason([kind,status,direction,amount,get('currency')].join(' ')) ||
+      const status=get('status'), amount=get('amount'), currency=clean(get('currency'));
+      const type=direction || (debitAmount(amount)?'out':creditAmount(amount)?'in':undefined);
+      const identifiedKind=kind==='转账' && wechatStatement && !own ? '微信转账' : kind;
+      const wechatPayment=[identifiedKind,merchant,product,note].some(wechatTransferLabel);
+      const wechatTransferExpense=wechatPayment && ['支出','消费','付款','out'].includes(type) && !creditAmount(amount);
+      const checkedStatus=wechatTransferExpense && wechatPaidStatus(status)?'':status;
+      const skipReason=ignoredReason([identifiedKind,checkedStatus,direction,amount,currency, ...(wechatTransferExpense?[product,merchant,note]:[])].join(' '),wechatTransferExpense) ||
+        (wechatPayment && !wechatTransferExpense?'请核对转账方向和用途':'') ||
+        (wechatTransferExpense && currency && !/^(?:CNY|RMB|人民币|元|¥)$/i.test(currency)?'请先核对外币的人民币实付额':'') ||
         (get('trip') || get('wageMonth') || get('wageProject') || (own && (get('category')==='手续费' && /^转账手续费/.test(note))) ? '请通过原功能登记关联流水' : '');
-      orders.push({date:get('date'),type:direction || (amount.startsWith('-')?'out':amount.startsWith('+')?'in':undefined),
-        amount,note:label,account:get('account'),book:get('book'),category:get('category') || get('parent'),parent:get('parent'),
+      orders.push({date:get('date'),type,wechatTransferExpense,
+        amount,note:label || (wechatTransferExpense?'微信转账':''),account:get('account'),book:get('book'),category:get('category') || get('parent'),parent:get('parent'),
         status,orderId:get('orderId'),paymentChannel:get('paymentChannel'),currency:get('currency'),skipReason});
     }
     return orders;
@@ -180,8 +202,12 @@ const OrderImport = (() => {
       block=[];haveMoney=false;haveFinalPrice=false;
       if (!content) return;
       const measured=amounts(content), token=content.match(datePattern)?.[0];
-      const reason=ignoredReason(content);
-      if (!measured.amount && !reason && !paid.test(content)) {
+      // A pasted transfer needs an explicit debit sign or spending label. An unsigned
+      // amount alone gives no indication whether the user paid or received the money.
+      const wx=content.replace(datePattern,'').trim().match(/^(?:(支出)\s*)?微信转账\s*(支出|实付|付款)?\s*[:：]?\s*([-−﹣–—]?)\s*¥?\s*(\d[\d,]*(?:\.\d+)?)\s*元?(?=\s|$)/);
+      const wechatTransferExpense=!!(wx && (wx[1] || wx[2] || wx[3])) && !/收入|收款|实收|到账|\+\s*¥?\s*\d/.test(content);
+      const reason=ignoredReason(content,wechatTransferExpense);
+      if (!measured.amount && !wechatTransferExpense && !reason && !paid.test(content)) {
         if (content.replace(datePattern,'').trim()) orders.push({note:content,skipReason:'没有找到订单实付金额'});
         return;
       }
@@ -194,7 +220,8 @@ const OrderImport = (() => {
       const ambiguous=pendingStatus.test(content) || /已下单|(?:预计|应付)(?:金额)?/.test(content) && !paid.test(content);
       const named=Store.accounts(true).filter(a=>content.includes(a.name));
       const account=content.match(accountField)?.[1] || (named.length===1 ? named[0].name : /京东白条|白条支付/.test(content)?'京东白条':'');
-      orders.push({date:token || sharedDate,type:income?'in':'out',amount:measured.amount,note:note || '订单',
+      orders.push({date:token || sharedDate,type:income?'in':'out',amount:wechatTransferExpense?wx[4]:measured.amount,
+        note:wechatTransferExpense?'微信转账':note || '订单',wechatTransferExpense,
         account,orderId:content.match(receiptId)?.[1],uncertain:measured.uncertain || ambiguous || named.length>1 || (!note && !reason),skipReason:reason});
     }
     for (const [index,line] of lines.entries()) {
@@ -206,7 +233,7 @@ const OrderImport = (() => {
       if (bareDate) {if (haveMoney) flush();sharedDate=date;continue;}
       const hasMoney=!!amounts(line).amount;
       const standalone=hasMoney && !/^(?:[¥￥+\-\d]|实付|实际支付|合计|总计|优惠|原价|共\s*\d+件)/.test(line);
-      const nextItem=standalone || !hasMoney && !receiptId.test(line) && !cancelled.test(line) && !genericStatus.test(line) && !pendingStatus.test(line) && !paid.test(line);
+      const nextItem=standalone || !hasMoney && !receiptId.test(line) && !cancelled.test(line) && !wechatUnpaidStatus.test(line) && !genericStatus.test(line) && !pendingStatus.test(line) && !paid.test(line);
       if (haveMoney && !metadataLine.test(line) && (date || nextItem && (haveFinalPrice || !finalPriceAhead[index]))) flush();
       block.push(line);haveMoney=haveMoney || hasMoney;haveFinalPrice=haveFinalPrice || paid.test(line);
     }
@@ -229,6 +256,12 @@ const OrderImport = (() => {
   const priceLabelAtEnd = new RegExp('(?:'+priceLabels.source+')\\s*[:：]?\\s*¥?\\s*$');
   const markedValue = /(?<![\d.,])(?:(?:[+-]\s*¥?\s*|¥\s*[+-]?\s*)\d[\d,.]*|\d[\d,.]*\s*元)(?![\d.,A-Za-z])/g;
   const clockText = /\b\d{1,2}:\d{2}(?::\d{2})?\b/g;
+  function bankStatementTime(footer) {
+    const times=footer.match(clockText) || [];
+    if (times.length!==1 || !/^(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(times[0])) return '';
+    const [hour,minute]=times[0].split(':');
+    return U.pad(Number(hour))+':'+minute;
+  }
   const imageNavigation = /^(?:账单明细|交易明细|账单详情|交易详情|订单详情|微信支付|支付账单|支付宝账单|全部账单|全部交易|全部订单|我的订单|账单|筛选|搜索|交易记录|支付有优惠|查看详情|查看物流|联系商家|申请退款|申请售后|再次购买|删除订单|更多|(?:全部(?:订单)?|待付款|待支付|待发货|待收货|待评价|评价|退款\/?售后){2,})$/;
   const summaryLine = /^(?:总(?:支出|收入)|(?:支出|收入)总额|本[日月年页](?:合计|收入|支出)|(?:合计|累计)(?:支出|收入)|(?:账户|可用|零钱|钱包)?余额\s*[:¥\d]|共\s*\d+\s*笔|(?:支出|收入)\s*[:¥\d].*(?:收入|支出)\s*[:¥\d])/;
   const bankSummaryHeading = /^(?:(?:(?:上|本|当|该)[年月周日]|(?:\d{4}年)?\d{1,2}月(?:份)?|累计)\s*(?:结余|收入|支出|收支)|结余|总收入|总支出|收入\s*支出|支出\s*收入)(?=\s|$|[:¥+\-\d]|收入|支出|结余)/;
@@ -252,6 +285,7 @@ const OrderImport = (() => {
     const time=line.match(clockText);
     let body=(date?line.replace(date,''):line).replace(clockText,'').replace(/(?:星期|周)[一二三四五六日天]/g,'')
       .replace(/[【[(]?识别待核对[】\])]?/g,'').trim();
+    body=body.replace(/^(?:微信转账\s*(?:支出|付款)|支出\s*微信转账)\s*[:：]?\s*(?=¥?\s*\d)/,'微信转账 实付 ');
     const id=line.match(receiptId)?.[1];
     const meta=metadataLine.test(body) || /^(?:商户单号|订单号|银行卡尾号|尾号|交易对方账号|交易单号)/.test(body);
     if (id || meta) return {line,date,time,meta:true,id,account:line.match(accountField)?.[1],prices:[]};
@@ -264,8 +298,11 @@ const OrderImport = (() => {
       const corrected=cleaned!==bankAmount[1];
       const prefix=body.slice(0,bankAmount.index);
       const earlier=prefix.match(/[+-]\s*(?:[¥半着闻兰羊洋关]\s*\d|\d[\d,]*\.\d+)|(?:^|\s)[+-]\s*\d+(?=\s|$)/);
-      return {line:line+(corrected?' 识别待核对':''),date,time,amountConflict:!!earlier,
-        name:prefix.slice(0,earlier?.index ?? prefix.length).trim(),
+      let name=prefix.slice(0,earlier?.index ?? prefix.length).trim();
+      // A bank's transfer icon can be returned as punctuation, a pictogram, or the glyph 加.
+      // Strip it only from this complete, signed statement title, never from merchant substrings.
+      if (/^(?:加|[\p{P}\p{S}\uFE0F]+)\s*微信转账$/u.test(name)) name='微信转账';
+      return {line:line+(corrected?' 识别待核对':''),date,time,amountConflict:!!earlier,name,
         bankCurrency:cleaned.includes('¥'),prices:[{rank:1,raw:cleaned}]};
     }
     const labels=[...body.matchAll(priceLabels)];
@@ -299,7 +336,7 @@ const OrderImport = (() => {
       .replace(/(?:交易成功|支付成功|已付款|已支付|订单已完成|已完成|买家已付款|待发货|待收货|待评价)/g,'')
       .replace(merchantField,'')
       .replace(/(?:共\s*\d+\s*件|^[\s:|·>]+|[\s:|·>]+$)/g,'').trim();
-    const statusOnly=genericStatus.test(body)||cancelled.test(body)&&/^(?:交易|订单|退款|待付|待支|已取|已退|支付失败)/.test(body)&&!prices.length;
+    const statusOnly=genericStatus.test(body)||!prices.length && (wechatUnpaidStatus.test(body) || cancelled.test(body) && /^(?:交易|订单|退款|待付|待支|已取|已退|支付失败)/.test(body));
     if (statusOnly || !/[a-z\u3400-\u9fff]/i.test(name) || /^(?:[a-z]|入账|收入|支出|实付|商户消费|支付|付款|收款)$/i.test(name)) name='';
     const merchant=merchantField.test(body) || name && /交易成功|已完成|待发货|待收货|待评价/.test(body);
     return {line,date,time,dateOnly,name,prices,merchant,meta:merchantField.test(body),component:labels.some(m=>componentLabel.test(m[0])),statusOnly};
@@ -328,7 +365,7 @@ const OrderImport = (() => {
         if (bankFooter(line)) {
           const prefix=line.split(/(?:储|借|贷|信).{0,6}?卡|余[额颔領額]/)[0].trim();
           if (/[+-−]\s*\D?\s*\d[\d,.]*/.test(prefix.replace(datePattern,''))) tokens.push(imageToken(prefix,period,true));
-          tokens.push({boundary:true});continue;
+          tokens.push({boundary:true,statementTime:bankStatementTime(line)});continue;
         }
         if (/^(?:\D{0,4}卡\s*[(（*尾\d]|余[额颔領額]|明细账本)/.test(line)) continue;
       }
@@ -374,7 +411,7 @@ const OrderImport = (() => {
     }
     const orders=[];
     let entries=[],sharedDate='',hasPrice=false,hasFinal=false,hasSigned=false;
-    function flush() {
+    function flush(statementTime) {
       if (!entries.length) return;
       const candidates=entries.flatMap(e=>e.prices);
       const rank=candidates.reduce((best,p)=>Math.max(best,p.rank),0);
@@ -389,7 +426,9 @@ const OrderImport = (() => {
       const note=[...new Set(names)].slice(0,2).join(' · ');
       const content=entries.map(e=>e.line).join(' ');
       const dates=[...new Set(entries.map(e=>e.date).filter(Boolean))];
-      const reason=ignoredReason(content);
+      const wechatTransferExpense=names.some(wechatTransferLabel) && best.some(p=>debitAmount(p.raw) || paid.test(p.label || '')) &&
+        !best.some(p=>p.raw.includes('+') || /实收|实际收款|收款金额/.test(p.label || ''));
+      const reason=ignoredReason(content,wechatTransferExpense);
       if (reason || rank || entries.some(e=>e.component)) {
         const income=/^\s*\+/.test(best[0]?.raw || '') || /实收|实际收款|收款金额/.test(best[0]?.label || '') ||
           !best.some(p=>p.raw.includes('-')||actualLabel.test(p.label || '')) && /收入|收款|到账/.test(note);
@@ -398,12 +437,12 @@ const OrderImport = (() => {
           /识别待核对/.test(content)?'图片文字可能有误，请核对':
           best.some(p=>p.bare) ? '请核对金额和收支方向' : !note || rank===2 || pendingStatus.test(content)?'请核对原文':'';
         orders.push({date:dates.length>1?'':dates[0] || sharedDate,note:note || '订单',type:income?'in':'out',amount,
-          account,orderId:entries.find(e=>e.id)?.id,reviewReason,skipReason:reason});
+          account,orderId:entries.find(e=>e.id)?.id,reviewReason,skipReason:reason,wechatTransferExpense,statementTime});
       } else if (note && !bank) orders.push({note,skipReason:'没有找到订单实付金额'});
       entries=[];hasPrice=hasFinal=hasSigned=false;
     }
     for (const t of tokens) {
-      if (t.section || t.boundary) {flush();if(t.section) sharedDate='';continue;}
+      if (t.section || t.boundary) {flush(t.statementTime);if(t.section) sharedDate='';continue;}
       if (t.dateOnly) {
         if(t.time && entries.length) {entries.push(t);if(hasPrice) flush();}
         else {if(hasPrice || bank) flush();sharedDate=t.date;}
@@ -428,13 +467,23 @@ const OrderImport = (() => {
   function prepare(rows,defaults={}) {
     if (!Array.isArray(rows) || rows.length>maxRows) throw new Error('一次最多核对 '+maxRows+' 笔，请分批导入');
     const seenKeys=new Set(), seenAny=new Set(), seenWithoutOrder=new Set();
+    const seenWithoutTime=new Set(), seenAtTime=new Set();
+    const sourceTime=key=>String(key || '').match(/^wx-time:((?:[01]\d|2[0-3]):[0-5]\d):/)?.[1];
     function remember(t,key) {
       if (key) seenKeys.add(key);
       const shape=signature(t);
       seenAny.add(shape);
       if (typeof key!=='string' || !key.startsWith('order:')) seenWithoutOrder.add(shape);
+      const time=sourceTime(key);
+      if (time) seenAtTime.add(shape+'@'+time);
+      else seenWithoutTime.add(shape);
     }
-    for (const t of Store.data.transactions) if (t.type==='out' || t.type==='in') remember(t,t.importSourceKey);
+    const priorTransfers=new Set();
+    const transferKey=(date,account,minor)=>JSON.stringify([date,account,minor]);
+    for (const t of Store.data.transactions) {
+      if (t.type==='out' || t.type==='in') remember(t,t.importSourceKey);
+      else if (t.type==='transfer') priorTransfers.add(transferKey(t.date,t.fromId,t.amountMinor));
+    }
     return rows.map(input=>{
       const row={...input};
       row.bookId=row.bookId || defaults.bookId || '';
@@ -450,7 +499,16 @@ const OrderImport = (() => {
         row.type==='in' && account.type==='liability'?'收入需选择资产账户':
         !chosen || chosen.archived || chosen.kind!==row.type || Store.catRoot(chosen.id)?.archived?'请选择可用分类':'';
       const key=String(row.sourceKey || '');
-      row.duplicate=!!key && seenKeys.has(key) || (key.startsWith('order:')?seenWithoutOrder:seenAny).has(signature(row));
+      const shape=signature(row), time=sourceTime(key);
+      // Only distinct bank-posted times may separate two otherwise identical WeChat payments.
+      // A handwritten entry, an undated clock or another import format still matches conservatively.
+      const sameShape=time ? seenWithoutTime.has(shape) || seenAtTime.has(shape+'@'+time) :
+        (key.startsWith('order:')?seenWithoutOrder:seenAny).has(shape);
+      row.duplicate=!!key && seenKeys.has(key) || sameShape;
+      if (row.wechatTransferExpense && row.type==='out' && priorTransfers.has(transferKey(row.date,row.accountId,row.amountMinor))) {
+        const message='同日该账户已有同额转出，请核对是否同一笔';
+        if (!(row.warning || '').includes(message)) row.warning=[row.warning,message].filter(Boolean).join(' · ');
+      }
       row.selected=input.selected!==false && !row.error && !row.warning && !row.duplicate;
       if (!row.error && !row.duplicate) remember(row,key);
       return row;

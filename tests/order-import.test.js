@@ -287,3 +287,94 @@ test('银行截图同一行有多个带符号金额，保留待核对草稿且�
     assert.deepEqual([second.note,second.amountMinor,second.selected],['花店',1425,true]);
   }
 });
+
+test('银行已扣款的微信转账进入支出，独立的转入、本人互转、退款等仍单独处理',()=>{
+  const {importer,store}=fixture();
+  const titles=['加微信转账 −¥23.40','↔️微信转账 -¥10.80','微信转账 +¥31.40','本人账户转账 −¥34.20',
+    '微信转账充值 −¥12.00','微信转账已退还 −¥8.10','待付款微信转账 −¥9.10','微信转账报销 −¥45.00',
+    '联名微信转账体验店 −¥27.30','微信转账 USD −¥15.00','舞蹈课补贴 +¥4.50'];
+  const text=[today,...titles.flatMap((name,i)=>[name,'储蓄卡(0001) 9:'+String(10+i)+' 余额 ¥350.20'])].join('\n');
+  const {rows,skipped}=importer.parseImage(text,today);
+  const bank={...defaults,accountId:'acc-bank'};
+  assert.equal(skipped.length,8);
+  const prepared=importer.prepare(rows,bank);
+  assert.deepEqual(plain(prepared.map(r=>[r.note,r.type,r.amountMinor,r.paymentChannel,r.wechatTransferExpense===true,r.statementTime || '',r.selected])),[
+    ['微信转账','out',2340,'微信',true,'09:10',true],['微信转账','out',1080,'微信',true,'09:11',true],['舞蹈课补贴','in',450,'',false,'',true]]);
+  assert.equal(importer.commit(prepared,bank).added,3);
+  assert.equal(store.accountBalance('acc-bank'),-2970);
+  assert.equal(store.moneySummary(today.slice(0,7)).spent,3420);
+  assert.equal(store.data.transactions.filter(t=>t.paymentChannel==='微信' && t.accountId==='acc-bank').length,2);
+  assert.equal(importer.commit(rows,bank).duplicates,3);
+  assert.equal(importer.parseImage([today,'加微信转账 -¥10.80'].join('\n'),today).rows.length,0);
+  for (const status of ['待对方收款','对方已退还','转账退还']) {
+    assert.equal(importer.parseImage([today,'微信转账 −¥11.30',status,'储蓄卡(0001) 09:10 余额 ¥73.50'].join('\n'),today).rows.length,0);
+    assert.equal(importer.parse('今天 微信转账 -¥11.30\n'+status,today).rows.length,0);
+  }
+});
+
+test('微信付款只有银行同日同额、不同可证实时刻才分两笔，共享下方时间或时刻可疑时保守去重',()=>{
+  const {importer,store}=fixture();
+  function payment(time) {
+    return importer.parseImage([today,'微信转账 -¥24.80','借记卡(0001) '+time+' 余额 ¥80.00'].join('\n'),today).rows[0];
+  }
+  const a=payment('8:15:23'),b=payment('15:02');
+  const [withId]=importer.parseImage([today,'微信转账 -¥24.80','订单号 AB123456','借记卡(0001) 08:29 余额 ¥80.00'].join('\n'),today).rows;
+  assert.equal(withId.sourceKey,'order:AB123456');
+  const untimed=payment('');
+  assert.equal(untimed.statementTime,undefined);
+  assert.equal(payment('8:15 9:10').statementTime,undefined);
+  assert.equal(payment('24:12').statementTime,undefined);
+  assert.equal(payment('10:85').statementTime,undefined);
+  const pasted=importer.parse('今天 微信转账 支出 24.80',today).rows[0];
+  const rows=[a,b,payment('08:15:59'),untimed,pasted,withId];
+  assert.deepEqual(plain(importer.prepare(rows,defaults).map(r=>r.duplicate)),[false,false,true,true,true,true]);
+  assert.equal(importer.commit(rows,defaults).added,2);
+  const restored=fixture();
+  assert.equal(restored.store.importData(store.exportData()).ok,true);
+  assert.equal(restored.importer.commit(rows,defaults).duplicates,6);
+  const old=fixture();
+  old.store.addTransaction({...defaults,date:today,type:'out',amountMinor:2480,categoryId:a.categoryId,note:'微信转账'});
+  assert.deepEqual(plain(old.importer.prepare([b,a],defaults).map(r=>r.duplicate)),[true,true]);
+});
+
+test('旧版同账户同日转出同额只提示核对这笔微信消费，允许确认确有两笔后勾选',()=>{
+  const {importer,store}=fixture();
+  store.addTransaction({...defaults,type:'transfer',date:today,fromId:'acc-bank',toId:'acc-wx',amountMinor:1260});
+  const bank={...defaults,accountId:'acc-bank'};
+  const {rows}=importer.parse('今天 微信转账 支出 12.60\n今天 点心 12.60元\n昨天 微信转账 支出 12.60\n今天 微信转账 支出 36.60',today);
+  assert.equal(importer.prepare(rows,defaults)[0].selected,true);
+  const prepared=importer.prepare(rows,bank);
+  assert.deepEqual(plain(prepared.map(r=>r.selected)),[false,true,true,true]);
+  assert.match(prepared[0].warning,/已有同额转出/);
+  assert.equal(prepared[0].duplicate,false);
+  assert.equal(importer.commit([prepared[0]],bank).added,1);
+  assert.equal(store.data.transactions.filter(t=>t.type==='transfer').length,1);
+});
+
+test('微信导出的已转账状态、银行 CSV 及粘贴的明确付款可入账，正号、内部转账和未完成记录跳过',()=>{
+  const {importer,store}=fixture();
+  const csv=['微信支付账单明细','交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,备注',
+    [today,'转账','样例同学','转账备注:午餐','支出','¥21.30','零钱','已转账','EXAMPLE01','/'].join(','),
+    [today,'转账','样例同学','转账说明:甜点','支出','¥13.30','零钱','对方已收款','EXAMPLE02','/'].join(','),
+    ...['待对方收款','已退还','对方已退还','退款成功'].map(status=>[today,'转账','样例同学','零食','支出','¥14.30','零钱',status,'','/'].join(',')),
+    [today,'转账','样例同学','转账备注:提现','支出','¥14.30','零钱','已转账','','/'].join(',')].join('\n');
+  const parsed=importer.parse(csv,today);
+  assert.equal(parsed.skipped.length,5);
+  assert.deepEqual(plain(importer.prepare(parsed.rows,defaults).map(r=>[r.sourceKey,r.type,r.selected,r.wechatTransferExpense,r.paymentChannel])),
+    [['order:EXAMPLE01','out',true,true,'微信'],['order:EXAMPLE02','out',true,true,'微信']]);
+  const bank=['日期,交易类型,交易对方,收/支,金额,币种,备注',
+    [today,'消费','微信转账','支出','-￥17.80','人民币',''].join(','),
+    [today,'消费','微信转账','支出','¥+52.00','人民币',''].join(','),
+    [today,'消费','微信转账','收入','¥56.00','人民币',''].join(','),
+    [today,'消费','微信转账','支出','¥19.80','VND',''].join(','),
+    [today,'转账','样例','支出','¥21.10','人民币','微信转账'].join(',')].join('\n');
+  const bankResult=importer.parse(bank,today);
+  assert.equal(bankResult.skipped.length,4);
+  assert.deepEqual(plain(bankResult.rows.map(r=>[r.amountMinor,r.wechatTransferExpense])),[[1780,true]]);
+  store.addTransaction({...defaults,date:today,type:'transfer',fromId:'acc-bank',toId:'acc-wx',amountMinor:2300,note:'微信转账',feeMinor:5});
+  assert.equal(importer.parse(store.exportCSV(),today).rows.length,0);
+  const pasted=importer.parse(['昨天 微信转账 −¥16.60','今天 微信转账 实付 28.20元','今天 微信转账 14.30元',
+    '今天 微信转账 +¥18.80','今天 微信转账给本人 -¥38.00','今天 微信转账 -¥20.30 待对方收款'].join('\n'),today);
+  assert.equal(pasted.skipped.length,4);
+  assert.deepEqual(plain(importer.prepare(pasted.rows,defaults).map(r=>[r.amountMinor,r.paymentChannel,r.selected])),[[1660,'微信',true],[2820,'微信',true]]);
+});

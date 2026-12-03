@@ -1,8 +1,8 @@
 {
-  "versionCode": 31000,
-  "versionName": "3.10",
-  "apkUrl": "https://github.com/Dear2You/remember/releases/download/v3.10/nianxiatian.apk",
-  "sha256": "cdafdc180f49e7474fea8f7ad7e3737ca38526e13a8112fa2523d30f363575cb",
-  "apkBlob": "f987f28c87e4f60cf2f8b6e717be9bfa0a7ea00b",
-  "note": "v3.10：修复银行卡收支截图漏笔、把余额和汇总当交易的问题，改进小字、深色和右侧金额识别。可回看原图、框选重识别或补录一笔，金额有分歧时留待核对。"
+  "versionCode": 31100,
+  "versionName": "3.11",
+  "apkUrl": "https://github.com/Dear2You/remember/releases/download/v3.11/nianxiatian.apk",
+  "sha256": "1e91072f407bab2c29c8515674d222c05c4238532e4028e022f8d13c52fd94d8",
+  "apkBlob": "8fbeba8b243936e75fa15b93df1260d92b06918b",
+  "note": "v3.11：转出的微信转账可按消费记入实际扣款账户、支出和预算。核对时可跳过本人账户互转，重导旧截图会检查重复。"
 }

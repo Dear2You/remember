@@ -51,9 +51,12 @@ Views.orderImport = (() => {
         body.classList.add('order-import');
         const find = selector => body.querySelector(selector);
         const footer = content => `<footer class="oi-footer entry-submit">${content}</footer>`;
-        const isReady = r => !r.error && !r.duplicate;
+        const isReady = r => !r.error && !r.duplicate && !r.skipOwnTransfer;
+        // An explicit check acknowledges only the warning and account the user just saw.
+        const warningKey = r => r.warning ? JSON.stringify([r.warning,r.accountId,r.date,r.amountMinor]) : true;
         function selection(r,i) {
-          return isReady(r) && (picked.has(rows[i]) ? picked.get(rows[i]) : r.selected);
+          const choice=picked.get(rows[i]);
+          return isReady(r) && (choice===undefined ? r.selected : !!choice && (!r.warning || choice===warningKey(r)));
         }
         function status(message) {
           const node=find('.oi-status');
@@ -302,12 +305,18 @@ Views.orderImport = (() => {
           const state=r.duplicate?'疑似重复':r.error||r.warning||'';
           const note = Store.settings.hideAmount ? r.note.replace(/[¥￥$€£]\s*[\d.,]+|[\d.,]+\s*(?:元|块|人民币)/g,'••••') : r.note;
           const label=note || Store.category(r.categoryId)?.name || '未填写摘要';
-          const meta=[r.date||'日期待补', Store.account(r.accountId)?.name, Store.category(r.categoryId)?.name].filter(Boolean).join(' · ');
-          return `<div class="oi-row${r.duplicate?' oi-duplicate':''}">
+          const date=[r.date||'日期待补',r.statementTime].filter(Boolean).join(' ');
+          const meta=[date, Store.account(r.accountId)?.name, Store.category(r.categoryId)?.name].filter(Boolean).join(' · ');
+          const use=r.skipOwnTransfer?'own':'expense';
+          const purpose=r.wechatTransferExpense && r.type==='out' ? `<label class="oi-purpose"><span>转账用途</span>
+            <select data-purpose="${i}" aria-label="第 ${i+1} 笔微信转账用途">
+              ${option('expense','按消费记',use)}${option('own','本人账户互转，本次跳过',use)}
+            </select></label>${r.skipOwnTransfer?'<small class="oi-own-help">要登记这笔互转，可到「记一笔 → 转账/还款」选择转出和转入账户。</small>':''}` : '';
+          return `<div class="oi-row${r.duplicate?' oi-duplicate':''}${r.skipOwnTransfer?' oi-own':''}">
             <label class="oi-check"><input type="checkbox" data-index="${i}" aria-label="选择第 ${i+1} 笔"${selection(r,i)?' checked':''}${isReady(r)?'':' disabled'}></label>
             <button class="oi-detail" data-edit="${i}" aria-label="修改第 ${i+1} 笔">
               <span class="oi-item-text"><b>${esc(label)}</b><small>${esc(meta)}</small>${state?`<small class="oi-reason">${esc(state)}</small>`:''}</span>
-              <span class="oi-item-amount ${r.type==='in'?'money-in':'money-out'}">${r.amountMinor>0?(r.type==='in'?'+':'−')+money(r.amountMinor):'待补金额'}</span><i aria-hidden="true">›</i></button></div>`;
+              <span class="oi-item-amount ${r.skipOwnTransfer?'':r.type==='in'?'money-in':'money-out'}">${r.amountMinor>0?(r.type==='in'?'+':'−')+money(r.amountMinor):'待补金额'}</span><i aria-hidden="true">›</i></button>${purpose}</div>`;
         }
         function summary() {
           const chosen=preview.filter(selection);
@@ -379,7 +388,20 @@ Views.orderImport = (() => {
             summary();
           };
           find('.oi-list').onchange=e=>{
-            if(e.target.matches('[data-index]')){picked.set(rows[Number(e.target.dataset.index)],e.target.checked);summary();}
+            if(e.target.matches('[data-purpose]')){
+              const i=Number(e.target.dataset.purpose),raw=rows[i];
+              raw.skipOwnTransfer=e.target.value==='own';
+              raw.amended=true;
+              picked.delete(raw);
+              returnScroll=body.scrollTop;
+              reviewPage();
+              find('[data-purpose="'+i+'"]')?.focus({preventScroll:true});
+              return;
+            }
+            if(e.target.matches('[data-index]')){
+              const i=Number(e.target.dataset.index);
+              picked.set(rows[i],e.target.checked && warningKey(preview[i]));summary();
+            }
           };
           find('.oi-list').onclick=e=>{
             const b=e.target.closest('[data-edit]');if(b){returnScroll=body.scrollTop;editRow(Number(b.dataset.edit));}
@@ -428,7 +450,10 @@ Views.orderImport = (() => {
               (manualSource.manual ||= []).push(next);
               dirtySource=true;sourcePage();await reviewSource();
             } else {
-              Object.assign(raw,next,{amended:true});picked.set(raw,!check.duplicate);reviewPage(i);
+              Object.assign(raw,next,{amended:true});
+              if(raw.type!=='out')delete raw.skipOwnTransfer;
+              picked.set(raw,!check.duplicate && warningKey(r));
+              reviewPage(i);
             }
           };
         }

@@ -14,6 +14,7 @@ Views.ai = (() => {
       return 'v'+window.__APP_VERSION+' 功能手册\n'+titles.map(t=>'· '+t).join('\n')+'\n\n发送其中一个标题可查看步骤，例如“删除报销到账”。';
     }
     if (guideSections.has(text)) return guideSections.get(text);
+    if (/微信.*转账|转账.*微信/.test(text) && /怎么|如何|能否|能不能|为什么|怎样|是消费[呀啊吗？?。！!]*$|算消费[吗？?。]*$|漏记|漏掉|跳过|导入/.test(text)) return guideSections.get('微信转账按消费记');
     if (/(?:截图|图片|截屏|识别)/.test(text) && /识别不|没(?:有)?识别|不准|失败|识别.*(?:差|错)|不出来|漏|框选|重识别|截图日期/.test(text)) return guideSections.get('截图没识别出来怎么办');
     if (/(截图|截屏|订单|流水文件|CSV)/i.test(text) && /导入|识别|记账|记帐|批量|多笔/.test(text)) return guideSections.get('批量导入订单');
     if (/余额|资产金额|实际欠款/.test(text) && /调整|改|填实际/.test(text)) return guideSections.get('直接调整账户余额');
